@@ -80,5 +80,10 @@ fi
 # Check the unauthenticated routes used by browsers after the draft goes public.
 mkdir "$work/public"
 while read -r checksum name; do
-  verify_public_asset "$download_url/$name" "$work/public/$name" "$checksum"
+  case "$name" in
+    "$public_apk") original="dist/android/$apk" ;;
+    "$setup"|"$portable") original="dist/windows/$name" ;;
+    *) printf 'Unknown release asset: %s\n' "$name" >&2; exit 1 ;;
+  esac
+  verify_public_asset "$download_url/$name" "$work/public/$name" "$checksum" "$original"
 done < "$work/expected-sha256"

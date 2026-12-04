@@ -5,7 +5,11 @@ release_tag_commit() {
 }
 
 verify_public_asset() {
-  local url="$1" destination="$2" checksum="$3" status
+  local url="$1" destination="$2" checksum="$3" original="$4" status
+  if [[ ! -f "$original" || "$destination" -ef "$original" ]]; then
+    printf 'The public download must be saved separately from its build artifact.\n' >&2
+    return 1
+  fi
   status="$(curl --disable --fail --silent --show-error --location --retry 2 --retry-all-errors \
     --connect-timeout 15 --max-time 120 --proto '=https' --proto-redir '=https' \
     --output "$destination" --write-out '%{http_code}' "$url")" || return
@@ -13,7 +17,8 @@ verify_public_asset() {
     printf 'Expected a full HTTP 200 download, got %s for %s\n' "$status" "$url" >&2
     return 1
   fi
-  printf '%s  %s\n' "$checksum" "$destination" | sha256sum --strict --check
+  printf '%s  %s\n' "$checksum" "$destination" | sha256sum --strict --check || return
+  cmp -- "$original" "$destination"
 }
 
 write_apk_notes() {
