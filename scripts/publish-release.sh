@@ -87,3 +87,4 @@ while read -r checksum name; do
   esac
   verify_public_asset "$download_url/$name" "$work/public/$name" "$checksum" "$original"
 done < "$work/expected-sha256"
+verify_public_apk_ranges "$download_url/$public_apk" "dist/android/$apk" "$work/public"

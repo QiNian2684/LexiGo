@@ -63,6 +63,7 @@ if ! jq -e --arg name "$replacement" 'any(.assets[]; .name == $name)' "$work/rel
 fi
 registered_asset_matches "$replacement"
 verify_public_asset "$url" "$work/$replacement" "$checksum" "$work/artifact/$apk"
+verify_public_apk_ranges "$url" "$work/artifact/$apk" "$work"
 
 notes="$(jq -r '.body // ""' "$work/release.json")"
 if [[ -n "$previous" ]]; then
