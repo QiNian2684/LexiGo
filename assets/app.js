@@ -59,6 +59,8 @@ let noteClock = 0;
 let noteTimer;
 let wordFileRequest = 0;
 let wordFileFormat = "";
+let wordFileReading = false;
+let importPreviewPending = false;
 let imported = [];
 let importPending = false;
 let listPage = 0;
@@ -1568,10 +1570,12 @@ async function retryOne() {
 
 async function submitWords(event) {
   event.preventDefault();
+  if (wordFileReading || importPreviewPending) return;
   const input = el("add-input");
   const intent = wordFileRequest;
   const payload = {text: input.value, format: wordFileFormat};
-  el("add-submit").disabled = true;
+  importPreviewPending = true;
+  updateImportSubmit();
   try {
     const plan = await api("/api/import-preview", payload);
     if (intent !== wordFileRequest || payload.text !== input.value) return;
@@ -1599,7 +1603,14 @@ async function submitWords(event) {
   } catch (error) {
     if (intent === wordFileRequest) message("import-status", error.message);
   }
-  finally { el("add-submit").disabled = false; }
+  finally {
+    importPreviewPending = false;
+    updateImportSubmit();
+  }
+}
+
+function updateImportSubmit() {
+  el("add-submit").disabled = wordFileReading || importPreviewPending;
 }
 
 async function updateImportStatus() {
@@ -1624,9 +1635,14 @@ async function readWordFile(event) {
   if (!file) return;
   const intent = ++wordFileRequest;
   if (file.size > 4 << 20) {
-    message("import-status", "词表文件过大，请拆成多批。");
+    wordFileReading = false;
+    updateImportSubmit();
+    message("import-status", "词表文件过大，请拆成多批。输入框内容未更改。");
     return;
   }
+  wordFileReading = true;
+  updateImportSubmit();
+  message("import-status", "正在读取新词表…");
   try {
     const value = new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer());
     if (intent !== wordFileRequest) return;
@@ -1636,13 +1652,20 @@ async function readWordFile(event) {
     message("import-status");
     message("word-file-status", `已读取 ${file.name}`);
   } catch {
-    if (intent === wordFileRequest) message("import-status", "请将词表另存为 UTF-8 编码，再重新读取。");
+    if (intent === wordFileRequest) message("import-status", "请将词表另存为 UTF-8 编码，再重新读取。输入框内容未更改。");
+  } finally {
+    if (intent === wordFileRequest) {
+      wordFileReading = false;
+      updateImportSubmit();
+    }
   }
 }
 
 function clearWordFile() {
   wordFileRequest++;
   wordFileFormat = "";
+  wordFileReading = false;
+  updateImportSubmit();
   message("word-file-status");
   message("import-status");
 }

@@ -7,7 +7,7 @@ ManifestDPIAware true
 !include "FileFunc.nsh"
 !include "x64.nsh"
 
-!define VERSION "3.6.0"
+!define VERSION "3.6.1"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\LexiGo"
 !define DATA_CONFIG "LexiGo.data-dir"
 

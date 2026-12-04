@@ -49,6 +49,43 @@ async function run(browser, viewport, android) {
     assert.equal(await css("#export-list").isEnabled(), false);
     await css("#library-empty-action").click();
     await css("#add-view").waitFor({state:"visible"});
+    // Hold file reads so preview cannot submit the older input while a new file loads.
+    const input = css("#add-input");
+    const importButton = css("#add-submit");
+    const file = css("#word-file");
+    await input.fill("crucial");
+    await page.evaluate(() => {
+      const original = File.prototype.arrayBuffer;
+      window.finishWordFile = {};
+      File.prototype.arrayBuffer = function () {
+        return new Promise((resolve, reject) => {
+          window.finishWordFile[this.name] = () => original.call(this).then(resolve, reject);
+        });
+      };
+    });
+    const pick = (name, buffer) => file.setInputFiles({name, mimeType: "text/plain", buffer});
+    const finish = name => page.evaluate(name => window.finishWordFile[name](), name);
+    await pick("first.txt", Buffer.from("subtle"));
+    await page.waitForFunction(() => typeof window.finishWordFile["first.txt"] === "function");
+    assert.equal(await input.inputValue(), "crucial");
+    assert.equal(await importButton.isEnabled(), false, "preview must be disabled while a replacement file reads");
+    await pick("second.txt", Buffer.from("abundance"));
+    await finish("first.txt");
+    assert.equal(await input.inputValue(), "crucial");
+    assert.equal(await importButton.isEnabled(), false, "stale read must not unlock newer read");
+    await finish("second.txt");
+    await page.waitForFunction(() => document.querySelector("#add-input").value === "abundance");
+    assert.equal(await importButton.isEnabled(), true);
+    await pick("invalid.txt", Buffer.from([0xff]));
+    await finish("invalid.txt");
+    await page.waitForFunction(() => document.querySelector("#import-status").textContent.includes("输入框内容未更改"));
+    assert.equal(await input.inputValue(), "abundance");
+    assert.equal(await importButton.isEnabled(), true);
+    await pick("late.txt", Buffer.from("ignore"));
+    await input.fill("manual");
+    await finish("late.txt");
+    assert.equal(await input.inputValue(), "manual");
+    assert.equal(await importButton.isEnabled(), true);
     const post = async (path, body) => {
       const response = await context.request.post(new URL(path, url).href, {
         headers: {Origin: new URL(url).origin}, data: body,
