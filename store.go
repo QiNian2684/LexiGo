@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"sort"
@@ -22,6 +23,7 @@ type settings struct {
 	ExamDate        string `json:"examDate,omitempty"`
 	Rollover        string `json:"rollover,omitempty"`
 	FirstTryMastery bool   `json:"firstTryMastery,omitempty"`
+	RelearnOnce     bool   `json:"relearnOnce,omitempty"`
 }
 
 func (s settings) valid() bool {
@@ -34,6 +36,7 @@ func (s settings) validLongGoal() bool {
 
 type progress struct {
 	DailyDay       string `json:"dailyDay,omitempty"`
+	RelearnDay     string `json:"relearnDay,omitempty"`
 	DailyCount     int    `json:"dailyCount,omitempty"`
 	DailyTarget    int    `json:"dailyTarget,omitempty"`
 	RetryGap       int    `json:"retryGap,omitempty"`
@@ -134,12 +137,36 @@ func (s *store) reset(card *wordCard, day string, extra bool) {
 	card.Deleted = false
 	card.LastPass = ""
 	card.DailyDay, card.DailyCount, card.DailyTarget = "", 0, 0
+	card.RelearnDay = ""
 	card.RepeatAt, card.RetryGap = 0, 0
 	card.LegacyMastered = false
 	if extra {
 		card.ExtraDay = day
 	}
 	s.advance(card)
+}
+
+func (s *store) relearnInOne(day string, card *wordCard) bool {
+	if card.RelearnDay != "" && card.RelearnDay == day {
+		return true
+	}
+	if !s.db.Settings.RelearnOnce || card.DailyDay != "" {
+		return false
+	}
+	// A manual reset can precede the first actual review by several days.
+	// Practice and independent recall leave the ordinary learning cycle open.
+	for _, item := range slices.Backward(s.db.Events) {
+		if item.Card != card.ID || item.Undone {
+			continue
+		}
+		switch item.Kind {
+		case "reset":
+			return true
+		case "add", "reimport":
+			return false
+		}
+	}
+	return false
 }
 
 type voteResult struct {
@@ -181,9 +208,14 @@ func (s *store) recordVote(day, key string, version int, order uint64, remembere
 	} else {
 		options := s.db.Settings
 		credited := session.credited[card.ID]
+		relearning := s.relearnInOne(day, card)
+		if relearning {
+			options.DailyGoal = 1
+			card.RelearnDay = day
+		}
 		// DailyDay survives a change of study day. An ordinary answer sets
 		// it, and a new learning cycle or undo of its first answer clears it.
-		entry.FirstTryMastered = options.FirstTryMastery && remembered && !passToday && before.DailyDay == ""
+		entry.FirstTryMastered = options.FirstTryMastery && !relearning && remembered && !passToday && before.DailyDay == ""
 		if entry.FirstTryMastered {
 			options.DailyGoal = 1
 			// A fresh cycle records one actual study day even if a cycle
@@ -272,7 +304,7 @@ func (s *store) undo(day string) (reviewState, error) {
 	firstEvent := index
 	var adjusted *event
 	var previous event
-	if !item.Recall && card.DailyDay == day && card.DailyTarget != s.db.Settings.DailyGoal {
+	if !item.Recall && card.DailyDay == day && card.RelearnDay != day && card.DailyTarget != s.db.Settings.DailyGoal {
 		last := s.latestAnswerIndexes(day)
 		if i, ok := last[card.ID]; ok {
 			firstEvent, adjusted = i, &s.db.Events[i]
@@ -342,7 +374,7 @@ func (s *store) updateSettings(day, floor string, target settings) (reviewState,
 			oldProgress[key] = card.progress
 			card.Mastered = true
 		}
-		if card.Deleted || card.Mastered || card.DailyDay != day || card.passedOn(day) || card.DailyTarget == target.DailyGoal {
+		if card.Deleted || card.Mastered || card.DailyDay != day || card.RelearnDay == day || card.passedOn(day) || card.DailyTarget == target.DailyGoal {
 			continue
 		}
 		var lastAnswer *event
@@ -413,27 +445,29 @@ func (s *store) matching(selecting selection) []*wordCard {
 			result = append(result, card)
 		}
 	}
+	field, ascending := strings.CutSuffix(selecting.Sort, "-asc")
 	sort.Slice(result, func(i, j int) bool {
 		a, b := result[i], result[j]
-		switch selecting.Sort {
+		var order int
+		switch field {
+		case "word-desc":
+			return a.Key > b.Key
 		case "added":
-			if a.ID != b.ID {
-				return a.ID > b.ID
-			}
+			order = cmp.Compare(a.ID, b.ID)
 		case "seen":
-			if a.LastTry != b.LastTry {
-				return a.LastTry > b.LastTry
-			}
+			order = cmp.Compare(a.LastTry, b.LastTry)
 		case "forgot":
-			if a.Forgot != b.Forgot {
-				return a.Forgot > b.Forgot
-			}
+			order = cmp.Compare(a.Forgot, b.Forgot)
 		case "reviews":
-			if a.Reviews != b.Reviews {
-				return a.Reviews > b.Reviews
-			}
+			order = cmp.Compare(a.Reviews, b.Reviews)
 		}
-		return a.Key < b.Key
+		if order == 0 {
+			return a.Key < b.Key
+		}
+		if ascending {
+			return order < 0
+		}
+		return order > 0
 	})
 	return result
 }
@@ -465,6 +499,24 @@ type cardRow struct {
 	LegacyStreak   int    `json:"legacyStreak,omitempty"`
 	LegacyMastered bool   `json:"legacyMastered,omitempty"`
 	LastTry        string `json:"lastTry"`
+	Forgot         int    `json:"forgot"`
+}
+
+type wordChoice struct {
+	Key  string `json:"key"`
+	Word string `json:"word"`
+}
+
+func (s *store) wordChoices(selecting selection, limit int) []wordChoice {
+	matched := s.matching(selecting)
+	if limit > 0 {
+		matched = matched[:min(limit, len(matched))]
+	}
+	choices := make([]wordChoice, len(matched))
+	for i, card := range matched {
+		choices[i] = wordChoice{Key: card.Key, Word: card.Word}
+	}
+	return choices
 }
 
 type listResult struct {
@@ -497,7 +549,7 @@ func (s *store) list(selecting selection, page int) listResult {
 		}
 		result.Rows = append(result.Rows, cardRow{
 			item.Key, item.Word, meaning, item.Lookup, item.Mastered, item.needsOnline(),
-			item.Deleted, item.Streak, item.LegacyStreak, item.LegacyMastered, item.LastTry,
+			item.Deleted, item.Streak, item.LegacyStreak, item.LegacyMastered, item.LastTry, item.Forgot,
 		})
 	}
 	return result

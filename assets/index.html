@@ -189,28 +189,42 @@
             <option value="trash">回收站</option>
           </select>
           <select id="sort" aria-label="排列方式" data-styled>
-            <option value="">按英文排序</option>
-            <option value="added">最近添加优先</option>
+            <option value="">英文 A–Z</option>
+            <option value="word-desc">英文 Z–A</option>
+            <option value="forgot">错次从多到少</option>
+            <option value="forgot-asc">错次从少到多</option>
+            <option value="added">录入从新到旧</option>
+            <option value="added-asc">录入从旧到新</option>
             <option value="seen">最近复习优先</option>
             <option value="reviews">复习次数最多</option>
-            <option value="forgot">遗忘次数最多</option>
           </select>
         </div>
         <div class="batch-bar">
-          <div class="selection-actions">
-          <button class="quiet" type="button" id="select-all" disabled>全选结果</button>
-            <button class="quiet" type="button" id="clear-selection" hidden>取消选择</button>
+          <button class="quiet" type="button" id="toggle-selection" aria-pressed="false" aria-controls="selection-actions">多选</button>
+          <div class="selection-actions" id="selection-actions" hidden>
+            <button class="quiet" type="button" id="select-all">全选结果</button>
+            <button class="quiet" type="button" id="invert-selection">反选</button>
+            <button class="quiet" type="button" id="select-first" aria-expanded="false" aria-controls="first-selection-form">选前 N 个</button>
+            <button class="quiet" type="button" id="clear-selection">清空</button>
             <span id="selection-count" aria-live="polite"></span>
           </div>
-          <select id="batch-action" aria-label="批量操作" data-styled disabled>
-            <option value="">批量操作</option>
-            <option value="remove">移入回收站</option>
-            <option value="reset">重新学习</option>
-            <option value="retry">联网补缺</option>
-            <option value="restore">从回收站恢复</option>
-            <option value="export">导出所选 CSV</option>
-          </select>
+          <div id="batch-controls" hidden>
+            <select id="batch-action" aria-label="批量操作" data-styled disabled>
+              <option value="">批量操作</option>
+              <option value="remove">移入回收站</option>
+              <option value="reset">重新学习</option>
+              <option value="retry">联网补缺</option>
+              <option value="restore">从回收站恢复</option>
+              <option value="export">导出所选 CSV</option>
+            </select>
+          </div>
           <button class="quiet" type="button" id="export-list" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>导出当前结果</button>
+          <form class="first-selection" id="first-selection-form" hidden>
+            <label for="first-selection-count">选择当前排序的前</label>
+            <input id="first-selection-count" type="number" inputmode="numeric" min="1" step="1" value="50" required>
+            <span>个</span>
+            <button class="button outline small" id="first-selection-submit" type="submit">选中</button>
+          </form>
         </div>
         <div class="lookup-bar" id="lookup-bar" hidden>
           <span id="lookup-status" role="status"></span>
@@ -284,6 +298,14 @@
                 <span class="setting-help" id="first-try-mastery-help">尚未作答的新词或重新学习的词，首答记住即掌握。首答错则按日复习。</span>
               </span>
               <input type="checkbox" role="switch" id="first-try-mastery" aria-labelledby="first-try-mastery-label" aria-describedby="first-try-mastery-help">
+              <span class="switch-indicator" aria-hidden="true"></span>
+            </label>
+            <label class="setting-row switch-row">
+              <span class="setting-text">
+                <strong id="relearn-once-label">重新学习首日答对一次</strong>
+                <span class="setting-help" id="relearn-once-help">在词库手动重新学习后，首个复习日答对一次即可完成当天任务，之后按长期掌握规则学习。</span>
+              </span>
+              <input type="checkbox" role="switch" id="relearn-once" aria-labelledby="relearn-once-label" aria-describedby="relearn-once-help">
               <span class="switch-indicator" aria-hidden="true"></span>
             </label>
           </section>
@@ -469,7 +491,7 @@
               <figcaption>在「设置 → 学习规则」调整连对次数和长期掌握所需天数。</figcaption>
             </figure>
           </div>
-          <p class="guide-note">可在「设置 → 学习规则」开启「首次记住即掌握」。新词、尚未作答的词和重新学习的词，只在本轮首次答对时直接掌握。首答错后照常连对和累计学习日。</p>
+          <p class="guide-note">「首次记住即掌握」适合筛出已经认识的词。「重新学习首日答对一次」适用于从词库手动重学的词，优先完成首日，再按累计天数学习。</p>
           <p class="guide-note">学习日默认在本机时间 05:00 换日，可在设置修改。每天回顾恰好 5 个学习日前答错次数最多的 10 个词。首答记住即通过。首答没记住时，当天需连对 3 次，即使完成也会顺延，直到某天首答记住。易错词计入今日进度，与普通复习重叠时只计一个词。</p>
         </section>
 
@@ -479,13 +501,13 @@
             <div>
               <p><strong>找到目标词。</strong> 搜索单词拼写或中文释义，也可以用筛选和排序缩小范围。<span id="guide-preview-tip">把鼠标停在词条上可预览详情。</span></p>
               <p><strong>记录自己的记法。</strong> 展开复习卡后，可以在「我的备注」写联想、易混点或例句。通过「编辑卡片资料」也能补充释义、音标和例句。编辑会自动保存。</p>
-              <p><strong>处理词条。</strong> 打开一行右侧的更多菜单，可以查看复习记录、提前复习或重新学习。勾选多个词可批量处理，移除的词也可以从回收站恢复。</p>
+              <p><strong>处理词条。</strong> 在一行右侧的更多菜单里可以查看学习历史或重新学习。点击「多选」或在 Android 长按单词进入多选。要重学错得最多的 50 个词，按错次从多到少排序，选择前 50 个，再点「批量操作 → 重新学习」。选择范围跨页，Android 返回键可退出多选。</p>
               <p>内置词典可离线使用。如果词条缺少资料，可以在设置开启联网补充。</p>
             </div>
             <figure class="guide-figure">
               <img class="guide-light" src="/guide/library.webp" width="754" height="744" alt="词库中的 Abandon 位于搜索和筛选选项下方，单词行右侧有更多菜单" loading="lazy">
               <img class="guide-dark" src="/guide/library-dark.webp" width="754" height="744" alt="词库中的 Abandon 位于搜索和筛选选项下方，单词行右侧有更多菜单" loading="lazy">
-              <figcaption>可以逐条操作，也可以先勾选多条，再选择「批量操作」。</figcaption>
+              <figcaption>可以逐条处理，也可以进入多选后批量处理。</figcaption>
             </figure>
           </div>
         </section>
@@ -585,7 +607,11 @@
   <dialog id="action-dialog" aria-labelledby="action-title" aria-describedby="action-text">
     <form id="action-form" class="dialog-form">
       <header class="dialog-header"><h2 id="action-title"></h2></header>
-      <div class="dialog-body"><p id="action-text" class="preserve"></p><p id="action-status" class="inline-status error" role="alert" hidden></p></div>
+      <div class="dialog-body">
+        <p id="action-text" class="preserve"></p>
+        <details id="action-words" hidden><summary id="action-words-summary"></summary><p id="action-words-list"></p></details>
+        <p id="action-status" class="inline-status error" role="alert" hidden></p>
+      </div>
       <div class="dialog-footer">
         <div class="dialog-actions">
           <button class="button outline" type="button" data-close autofocus>取消</button>

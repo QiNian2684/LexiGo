@@ -72,8 +72,10 @@ let listSignature;
 let searchTimer;
 let librarySearchPending = false;
 let preview, previewStart, previewDismiss;
-let selectedAll = false;
-const selected = new Set();
+let librarySelecting = false;
+let selectionPending = false;
+let selectionRequest = 0;
+const selected = new Map();
 
 async function request(path, data, options = {}) {
   if (data !== undefined) Object.assign(options, {
@@ -897,7 +899,10 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
   if (intent !== viewRequest) return;
   const update = () => {
     if (intent !== viewRequest) return;
-    if (next !== "library") closeWordPreview();
+    if (next !== "library") {
+      if (librarySelecting) setSelectionMode(false);
+      else closeWordPreview();
+    }
     if (previous !== next && shell.contains(document.activeElement)) document.activeElement.blur();
     view = next;
     document.body.dataset.view = next;
@@ -1062,20 +1067,93 @@ function speak() {
 }
 
 function libraryQuery() { return {query: el("search").value, filter: el("filter").value, sort: el("sort").value}; }
-function selection() { return {...libraryQuery(), all: selectedAll, keys: [...selected]}; }
 
 function showSelection() {
-  const count = selectedAll ? listTotal : selected.size;
+  const count = selected.size;
+  const unavailable = librarySearchPending || selectionPending;
+  const toggle = el("toggle-selection");
+  toggle.textContent = librarySelecting ? "完成多选" : "多选";
+  toggle.setAttribute("aria-pressed", String(librarySelecting));
+  toggle.disabled = !librarySelecting && (unavailable || !listTotal);
+  el("selection-actions").hidden = !librarySelecting;
+  el("batch-controls").hidden = !librarySelecting;
   el("selection-count").textContent = count ? `已选 ${count} 个` : "";
-  el("clear-selection").hidden = count === 0;
-  el("batch-action").disabled = count === 0;
-  el("select-all").disabled = librarySearchPending || !listTotal;
+  el("clear-selection").disabled = unavailable || !count;
+  el("batch-action").disabled = unavailable || !count;
+  for (const id of ["select-all", "invert-selection", "select-first", "first-selection-submit"]) {
+    el(id).disabled = unavailable || !listTotal;
+  }
   el("export-list").disabled = librarySearchPending || !listTotal;
+  const list = el("word-list");
+  list.toggleAttribute("data-selecting", librarySelecting);
+  for (const row of list.children) {
+    const target = row.querySelector(".selection-target");
+    const check = target.firstElementChild;
+    target.hidden = !librarySelecting;
+    check.checked = selected.has(row.dataset.wordKey);
+    check.disabled = unavailable;
+    row.toggleAttribute("data-selected", librarySelecting && check.checked);
+  }
   const trash = el("filter").value === "trash";
   for (const option of el("batch-action").options) {
     option.hidden = option.value === "restore" ? !trash : ["reset", "remove", "retry"].includes(option.value) && trash;
   }
   controls.syncSelect(el("batch-action"));
+}
+
+function showFirstSelection(show) {
+  el("first-selection-form").hidden = !show;
+  el("select-first").setAttribute("aria-expanded", String(show));
+  if (show) {
+    el("first-selection-count").focus();
+    el("first-selection-count").select();
+  }
+}
+
+function clearSelection() {
+  selectionRequest++;
+  selectionPending = false;
+  selected.clear();
+  showFirstSelection(false);
+}
+
+function setSelectionMode(active, focus = false) {
+  if (librarySelecting === active) return;
+  librarySelecting = active;
+  clearSelection();
+  closeWordPreview();
+  showSelection();
+  if (focus) el("toggle-selection").focus({preventScroll: true});
+}
+
+function selectWord(entry, checked) {
+  if (!librarySelecting || librarySearchPending || selectionPending) return;
+  if (checked) selected.set(entry.key, entry.word);
+  else selected.delete(entry.key);
+  showSelection();
+}
+
+async function selectMatching({invert = false, limit = 0} = {}) {
+  if (!librarySelecting || librarySearchPending || selectionPending || !listTotal) return;
+  const requestID = ++selectionRequest;
+  const intent = viewRequest;
+  selectionPending = true;
+  showSelection();
+  try {
+    const words = await api("/api/cards/selection?" + new URLSearchParams({...libraryQuery(), limit}));
+    if (requestID !== selectionRequest || !isViewDestination("library", intent)) return;
+    const choices = invert ? words.filter(entry => !selected.has(entry.key)) : words;
+    selected.clear();
+    for (const entry of choices) selected.set(entry.key, entry.word);
+    showFirstSelection(false);
+  } catch (error) {
+    if (requestID === selectionRequest && isViewDestination("library", intent)) showError(error);
+  } finally {
+    if (requestID === selectionRequest) {
+      selectionPending = false;
+      showSelection();
+    }
+  }
 }
 
 function cancelPreviewStart() {
@@ -1165,25 +1243,38 @@ async function openWordPreview(row, entry, progress, point) {
 }
 
 function addWordPreview(target, row, entry, progress) {
+  let longPressed = false;
   const arm = (event, hover) => {
     cancelPreviewStart();
     const start = {row, target, id: event.pointerId, hover, x: event.clientX, y: event.clientY};
     start.timer = setTimeout(() => {
       if (previewStart === start && (!hover || target.matches(":hover")) && !window.getSelection()?.toString()) {
-        openWordPreview(row, entry, progress, hover ? {x: start.x, y: start.y} : undefined);
+        if (hover && !librarySelecting) openWordPreview(row, entry, progress, {x: start.x, y: start.y});
+        if (!hover && !selectionPending && !librarySearchPending) {
+          longPressed = true;
+          setSelectionMode(true);
+          selectWord(entry, true);
+        }
       }
       if (previewStart === start) cancelPreviewStart();
     }, hover ? 650 : 475);
     previewStart = start;
   };
   target.addEventListener("pointerenter", event => {
-    if (mobile || event.pointerType !== "mouse" || event.buttons) return;
+    if (mobile || librarySelecting || event.pointerType !== "mouse" || event.buttons) return;
     if (preview?.row === row) clearTimeout(previewDismiss);
     else arm(event, true);
   });
   target.addEventListener("pointerdown", event => {
+    longPressed = false;
     cancelPreviewStart();
     if (mobile && event.pointerType === "touch" && event.isPrimary) arm(event, false);
+  });
+  target.addEventListener("click", () => {
+    if (longPressed) { longPressed = false; return; }
+    if (window.getSelection()?.toString()) return;
+    if (librarySelecting) selectWord(entry, !selected.has(entry.key));
+    else if (mobile) openWordPreview(row, entry, progress);
   });
   target.addEventListener("pointermove", event => {
     const start = previewStart;
@@ -1203,7 +1294,7 @@ function addWordPreview(target, row, entry, progress) {
 
 function addWordActions(row, entry, progress) {
   const edit = () => openEditor(entry.key).catch(showError);
-  const act = name => () => batchAction(name, {keys: [entry.key]}, 1);
+  const act = name => () => batchAction(name, {keys: [entry.key]}, [entry.word]);
   const restore = act("restore");
   const items = [
     {label: "预览词条", icon: "review", pick: () => openWordPreview(row, entry, progress)},
@@ -1212,9 +1303,8 @@ function addWordActions(row, entry, progress) {
   if (entry.deleted) items.push({label: "恢复", icon: "backup", pick: restore});
   else {
     items.push({label: "编辑", icon: "edit", pick: edit});
-    if (entry.mastered) items.push(
-      {label: "提前复习", icon: "review", pick: () => changeView("review", entry)},
-      {label: "重新学习", icon: "history", pick: act("reset")});
+    if (entry.mastered) items.push({label: "提前复习", icon: "review", pick: () => changeView("review", entry)});
+    items.push({label: "重新学习", icon: "history", pick: act("reset")});
     items.push({label: "移入回收站", icon: "trash", danger: true, pick: act("remove")});
   }
   const actions = document.createElement("div");
@@ -1243,7 +1333,7 @@ function addWordActions(row, entry, progress) {
   row.addEventListener("contextmenu", event => {
     if (!acceptsMenu(event.target)) return;
     event.preventDefault();
-    if (mobile && event.pointerType !== "mouse") return;
+    if (librarySelecting || mobile && event.pointerType !== "mouse") return;
     show(event.clientX || event.clientY ? {x: event.clientX, y: event.clientY} : undefined);
   });
   actions.append(more);
@@ -1280,7 +1370,7 @@ async function refreshLibrary(animate = false) {
   el("retry-all").hidden = !data.online || !data.paused;
   el("library-empty").hidden = data.rows.length !== 0;
   if (!data.rows.length) showLibraryEmpty(query);
-  const signature = JSON.stringify([data.rows, data.total, data.goal, listPage, selectedAll, [...selected]]);
+  const signature = JSON.stringify([data.rows, data.goal, listPage]);
   if (signature === listSignature) return;
   listSignature = signature;
   closeWordPreview();
@@ -1288,16 +1378,11 @@ async function refreshLibrary(animate = false) {
   for (const entry of data.rows) {
     const row = document.createElement("article");
     row.className = "word-row";
+    row.dataset.wordKey = entry.key;
     const check = document.createElement("input");
     check.type = "checkbox";
-    check.checked = selectedAll || selected.has(entry.key);
-    check.disabled = selectedAll;
     check.setAttribute("aria-label", "选择 " + entry.word);
-    check.onchange = () => {
-      if (check.checked) selected.add(entry.key); else selected.delete(entry.key);
-      showSelection();
-      listSignature = undefined;
-    };
+    check.onchange = () => selectWord(entry, check.checked);
     const checkTarget = document.createElement("label");
     checkTarget.className = "selection-target";
     checkTarget.append(check);
@@ -1317,7 +1402,7 @@ async function refreshLibrary(animate = false) {
     const progress = entry.legacyMastered ? `旧规则连续 ${entry.legacyStreak || 0} 次` :
       masteryProgress(entry.streak, data.goal, entry.mastered);
     const legacy = entry.legacyStreak && !entry.legacyMastered ? ` · 旧规则记录 ${entry.legacyStreak} 次` : "";
-    timing.textContent = `${progress}${legacy} · 最近复习 ${entry.lastTry || "—"}`;
+    timing.textContent = `${progress}${legacy} · 错 ${entry.forgot} 次 · 最近复习 ${entry.lastTry || "—"}`;
     main.append(title, meaning, timing);
     addWordPreview(main, row, entry, timing.textContent);
     row.append(checkTarget, main, addWordActions(row, entry, timing.textContent));
@@ -1325,13 +1410,13 @@ async function refreshLibrary(animate = false) {
   }
   const list = el("word-list");
   list.replaceChildren(rows);
+  showSelection();
   if (animate === true && !pageTransition && !reducedMotion.matches && list.animate) {
     listAnimation?.cancel();
     listAnimation = list.animate([{opacity: .7}, {opacity: 1}], motionOptions("--motion-panel"));
   }
 }
 
-function clearSelection() { selected.clear(); selectedAll = false; }
 function setLibrarySearchPending(pending) {
   librarySearchPending = pending;
   const list = el("word-list");
@@ -1407,12 +1492,18 @@ function usePage(delta) {
   refreshLibrary(true).catch(showError);
 }
 
-function ask(title, text, label, perform, danger = false) {
+function ask(title, text, label, perform, danger = false, words = []) {
   confirmation = perform;
   el("action-title").textContent = title;
   el("action-text").textContent = text;
   el("action-confirm").textContent = label;
   el("action-confirm").classList.toggle("danger", danger);
+  const details = el("action-words");
+  details.hidden = !words.length;
+  details.open = false;
+  const examples = words.slice(0, 4).join("、");
+  el("action-words-summary").textContent = words.length > 4 ? `${examples}等 ${words.length} 个词` : examples;
+  el("action-words-list").textContent = words.join("、");
   message("action-status");
   el("action-dialog").showModal();
 }
@@ -1428,7 +1519,7 @@ async function confirmAction(event) {
   finally { confirm.disabled = false; }
 }
 
-function batchAction(action, items, count) {
+function batchAction(action, items, words) {
   const actions = {
     remove: ["移入回收站", "词条、备注和学习历史会一并移入回收站，可以恢复。"],
     reset: ["重新学习", "当天连对次数和累计完成天数会清零，备注和历史保留。"],
@@ -1438,12 +1529,12 @@ function batchAction(action, items, count) {
   if (action === "export") return exportCSV(items).catch(showError);
   if (!actions[action]) return;
   const [label, explain] = actions[action];
-  ask(`${label} · ${count} 个单词`, explain, label, async () => {
+  ask(`${label} · ${words.length} 个单词`, explain, label, async () => {
     await api("/api/batch/" + action, items);
-    clearSelection();
+    setSelectionMode(false);
     await refreshLibrary();
     await refreshState();
-  }, action === "remove" || action === "reset");
+  }, action === "remove" || action === "reset", words);
 }
 
 async function exportCSV(items) {
@@ -1762,6 +1853,7 @@ async function openSettings(intent) {
   el("goal").value = prefs.goal;
   el("daily-goal").value = prefs.dailyGoal;
   el("first-try-mastery").checked = !!prefs.firstTryMastery;
+  el("relearn-once").checked = !!prefs.relearnOnce;
   el("study-rollover").value = prefs.rollover || "05:00";
   renderStudyRollover();
   el("online").checked = prefs.online;
@@ -1829,7 +1921,7 @@ function commitSetting(input) {
   }
   const key = {
     "custom-limit": "limit", "daily-goal": "dailyGoal", goal: "goal",
-    "first-try-mastery": "firstTryMastery", "show-ipa": "showIPA", online: "online",
+    "first-try-mastery": "firstTryMastery", "relearn-once": "relearnOnce", "show-ipa": "showIPA", online: "online",
   }[input.id];
   if (!key || (input.id === "custom-limit" && input.hidden)) return;
   if (!input.validity.valid || (input.type === "number" && input.value === "")) {
@@ -1949,6 +2041,7 @@ if (mobile) {
       else if (last.id !== "action-dialog" || !el("action-confirm").disabled) last.close();
       return true;
     }
+    if (view === "library" && librarySelecting) { setSelectionMode(false); return true; }
     if (view === "settings") { changeView(settingsFrom); return true; }
     if (practice || studying && view === "review") {
       stopReview();
@@ -2156,6 +2249,11 @@ function keyboard(event) {
   if (event.key === "Escape" && (preview || previewStart) && !controls.isOpen()) {
     event.preventDefault();
     closeWordPreview();
+    return;
+  }
+  if (view === "library" && librarySelecting && event.key === "Escape" && !controls.isOpen() && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    if (!event.repeat) setSelectionMode(false, true);
     return;
   }
   if (view === "settings" && event.key === "Escape" && !controls.isOpen() && !document.querySelector("dialog[open]")) {
@@ -2404,7 +2502,7 @@ function openGuide() {
   el("guide-android").hidden = !mobile;
   el("guide-custom-shortcuts").hidden = !windowsReview;
   el("guide-swipe-area").hidden = !mobile;
-  el("guide-preview-tip").textContent = mobile ? "长按词条可预览详情。" : "把鼠标停在词条上可预览详情。";
+  el("guide-preview-tip").textContent = mobile ? "轻点词条可预览详情。" : "把鼠标停在词条上可预览详情。";
   el("guide-export-tip").textContent = mobile ? "在 Android 选择「分享数据」或「保存到手机」。" : "在 Windows 选择文件的保存位置。";
   el("hide-guide").checked = hideGuide;
   message("guide-error");
@@ -2519,15 +2617,23 @@ el("filter").onchange = runSearch;
 el("sort").onchange = runSearch;
 el("prev-page").onclick = () => usePage(-1);
 el("next-page").onclick = () => usePage(1);
-el("select-all").onclick = () => { selected.clear(); selectedAll = true; refreshLibrary().catch(showError); };
-el("clear-selection").onclick = () => { clearSelection(); refreshLibrary().catch(showError); };
+el("toggle-selection").onclick = () => setSelectionMode(!librarySelecting);
+el("select-all").onclick = () => selectMatching();
+el("invert-selection").onclick = () => selectMatching({invert: true});
+el("select-first").onclick = () => showFirstSelection(el("first-selection-form").hidden);
+el("first-selection-form").onsubmit = event => {
+  event.preventDefault();
+  const count = el("first-selection-count").valueAsNumber;
+  if (Number.isSafeInteger(count) && count > 0) selectMatching({limit: Math.min(count, listTotal)});
+};
+el("clear-selection").onclick = () => { clearSelection(); showSelection(); };
 el("batch-action").onchange = (event) => {
-  batchAction(event.target.value, selection(), selectedAll ? listTotal : selected.size);
+  batchAction(event.target.value, {keys: [...selected.keys()]}, [...selected.values()]);
   event.target.value = "";
   controls.syncSelect(event.target);
 };
 el("export-list").onclick = () => exportCSV({...libraryQuery(), all: true}).catch(showError);
-el("retry-all").onclick = () => api("/api/batch/retry", {keys: []}).then(refreshLibrary).catch(showError);
+el("retry-all").onclick = () => api("/api/batch/retry", {filter: "partial", all: true}).then(refreshLibrary).catch(showError);
 el("edit-form").onsubmit = event => { event.preventDefault(); closeEditor(); };
 el("edit-dialog").addEventListener("cancel", event => { event.preventDefault(); closeEditor(); });
 el("edit-form").addEventListener("input", event => {

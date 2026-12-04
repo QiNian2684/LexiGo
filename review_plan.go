@@ -495,7 +495,11 @@ func (s *store) reviewState(plan reviewPlan) reviewState {
 		recall = s.db.Events[index].Recall
 	}
 	if next != nil {
-		daily := next.dailyState(state.Date, state.Settings.DailyGoal)
+		target := state.Settings.DailyGoal
+		if !recall && s.relearnInOne(state.Date, next) {
+			target = 1
+		}
+		daily := next.dailyState(state.Date, target)
 		check, selected := plan.session.recallProgress[next.ID]
 		state.Current = &cardFace{
 			Key: next.Key, Word: next.Word, Streak: next.Streak, Recall: recall,

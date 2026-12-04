@@ -549,12 +549,15 @@ input[type=checkbox]:disabled { opacity: .55; cursor: default; }
 }
 #search { padding-inline-start: calc(.72rem + 1.25rem + .48rem); }
 .batch-bar {
-  display: flex; align-items: center; gap: .56rem;
+  display: flex; flex-wrap: wrap; align-items: center; gap: .56rem;
   padding: .36rem 1rem .75rem; border-bottom: 1px solid var(--line);
 }
 .batch-bar .select-control { min-width: 8.7rem; }
 .selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .1rem .4rem; margin-inline-end: auto; min-width: 0; }
 #selection-count { color: var(--muted); font-size: .85rem; }
+#toggle-selection[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+.first-selection { display: flex; align-items: center; flex-wrap: wrap; gap: .42rem; flex-basis: 100%; padding-inline: .62rem; }
+.first-selection input { width: 5.3rem; }
 .lookup-bar {
   display: flex; justify-content: space-between; align-items: center; gap: .6rem;
   padding: .52rem 1.02rem; font-size: .88rem; color: var(--accent);
@@ -565,10 +568,14 @@ input[type=checkbox]:disabled { opacity: .55; cursor: default; }
 .library-empty h2 { font-size: 1.08rem; }
 .library-empty p { margin: .4rem 0 .85rem; color: var(--secondary); }
 .word-row {
-  display: grid; grid-template-columns: 1.125rem minmax(0, 1fr) auto; align-items: start;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start;
   gap: .8rem; padding: .9rem 1rem; border-bottom: 1px solid var(--line);
 }
 .word-row:hover { background: var(--inset); }
+.word-list[data-selecting] .word-row { grid-template-columns: 1.125rem minmax(0, 1fr); }
+.word-list[data-selecting] .word-main { cursor: pointer; }
+.word-list[data-selecting] .row-actions { display: none; }
+.word-row[data-selected] { background: var(--accent-soft); }
 .word-row .selection-target { display: grid; place-items: start center; padding-top: .23rem; cursor: pointer; }
 .word-row h3 {
   display: flex; align-items: baseline; flex-wrap: wrap; gap: .32rem .55rem;
@@ -585,6 +592,8 @@ input[type=checkbox]:disabled { opacity: .55; cursor: default; }
 }
 .word-status.mastered { background: var(--accent-soft); color: var(--accent); }
 .word-status.trash { background: var(--danger-soft); color: var(--danger); }
+#action-words { margin-top: .7rem; }
+#action-words-list { margin-top: .48rem; overflow-wrap: anywhere; color: var(--secondary); }
 .row-actions { display: flex; align-items: center; gap: .24rem; white-space: nowrap; }
 .row-actions .icon-button { width: 2.4rem; height: 2.4rem; }
 .row-actions [aria-expanded="true"] { background: var(--accent-soft); color: var(--accent); }

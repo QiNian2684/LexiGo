@@ -1,6 +1,9 @@
 package main
 
-import "math/rand/v2"
+import (
+	"math/rand/v2"
+	"time"
+)
 
 type dailyReview struct {
 	count  int
@@ -108,6 +111,12 @@ func (p *progress) reviseDailyGoal(day string, options settings, credited bool, 
 func (p progress) validDailyState() bool {
 	if p.LegacyMastered && !p.Mastered {
 		return false
+	}
+	if p.RelearnDay != "" {
+		if _, err := time.Parse(time.DateOnly, p.RelearnDay); err != nil || p.RelearnDay > p.DailyDay ||
+			(p.RelearnDay == p.DailyDay && p.DailyTarget != 1) {
+			return false
+		}
 	}
 	if p.DailyDay == "" {
 		return p.DailyCount == 0 && p.DailyTarget == 0 && p.RepeatAt == 0 && p.RetryGap == 0 && p.LastPass == ""

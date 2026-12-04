@@ -138,20 +138,22 @@ body.platform-android.editing-input { grid-template-rows: minmax(0, 1fr); }
 }
 .platform-android .search-control { grid-column: 1 / -1; }
 .platform-android .batch-bar { padding: .15rem .75rem .53rem; gap: .36rem; }
-.platform-android .selection-actions { flex: 1 1 100%; }
-.platform-android .batch-bar > .select-control { flex: 1 1 6.9rem; min-width: 0; }
-.platform-android #export-list { flex: 1 1 auto; padding-inline: .37rem; }
+.platform-android .selection-actions { order: 1; flex: 1 1 100%; }
+.platform-android .first-selection { order: 2; }
+.platform-android #batch-controls { min-width: 0; }
+.platform-android #export-list { margin-inline-start: auto; padding-inline: .37rem; }
 .platform-android .word-row {
-  grid-template-columns: 3rem minmax(0, 1fr) auto;
   gap: .37rem;
   padding: .8rem .55rem;
 }
+.platform-android .word-list[data-selecting] .word-row { grid-template-columns: 2.5rem minmax(0, 1fr); }
 .platform-android .word-row .selection-target {
   display: grid; place-items: start center;
   min-height: 3rem; padding-top: .36rem;
   cursor: pointer;
 }
 .platform-android .word-row:focus-within { background: var(--inset); }
+.platform-android .word-row[data-selected]:focus-within { background: var(--accent-soft); }
 .platform-android .word-main { user-select: none; touch-action: pan-y; }
 .platform-android .word-row p { font-size: .94rem; }
 .platform-android .word-row h3 { gap: .27rem .38rem; font-size: 1.09rem; }

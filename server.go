@@ -485,6 +485,14 @@ func (a *application) handler() http.Handler {
 			Online bool `json:"online"`
 		}{data, paused, online})
 	})
+	mux.HandleFunc("GET /api/cards/selection", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		a.store.mu.Lock()
+		choices := a.store.wordChoices(selection{Query: query.Get("query"), Filter: query.Get("filter"), Sort: query.Get("sort")}, limit)
+		a.store.mu.Unlock()
+		respond(w, 200, choices)
+	})
 	mux.HandleFunc("GET /api/card/{key}", func(w http.ResponseWriter, r *http.Request) {
 		a.store.mu.Lock()
 		card := a.store.db.Words[r.PathValue("key")]
