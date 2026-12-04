@@ -68,6 +68,7 @@ let listRequest = 0;
 let listTotal = 0;
 let listSignature;
 let searchTimer;
+let librarySearchPending = false;
 let preview, previewStart, previewDismiss;
 let selectedAll = false;
 const selected = new Set();
@@ -1066,7 +1067,8 @@ function showSelection() {
   el("selection-count").textContent = count ? `已选 ${count} 个` : "";
   el("clear-selection").hidden = count === 0;
   el("batch-action").disabled = count === 0;
-  el("select-all").disabled = !listTotal;
+  el("select-all").disabled = librarySearchPending || !listTotal;
+  el("export-list").disabled = librarySearchPending || !listTotal;
   const trash = el("filter").value === "trash";
   for (const option of el("batch-action").options) {
     option.hidden = option.value === "restore" ? !trash : ["reset", "remove", "retry"].includes(option.value) && trash;
@@ -1250,16 +1252,19 @@ async function refreshLibrary(animate = false) {
   const requestID = ++listRequest;
   const intent = viewRequest;
   const current = () => requestID === listRequest && isViewDestination("library", intent);
+  const query = libraryQuery();
   let data;
   try {
-    data = await api("/api/cards?" + new URLSearchParams({...libraryQuery(), page: listPage}));
+    data = await api("/api/cards?" + new URLSearchParams({...query, page: listPage}));
   } catch (error) {
     if (!current()) return;
     listPage = shownListPage;
     updatePageButtons();
+    if (librarySearchPending) showLibraryEmpty(query, true);
     throw error;
   }
   if (!current()) return;
+  setLibrarySearchPending(false);
   listPage = shownListPage = data.page;
   listPages = data.pages;
   listTotal = data.total;
@@ -1271,16 +1276,13 @@ async function refreshLibrary(animate = false) {
   el("lookup-status").textContent = !data.online ? `有 ${data.pending} 个词待补充，联网查词已关闭。`
     : data.paused ? `在线词典暂时无法连接，${data.pending} 个词等待重试。` : `正在补充 ${data.pending} 个词。`;
   el("retry-all").hidden = !data.online || !data.paused;
+  el("library-empty").hidden = data.rows.length !== 0;
+  if (!data.rows.length) showLibraryEmpty(query);
   const signature = JSON.stringify([data.rows, data.total, data.goal, listPage, selectedAll, [...selected]]);
   if (signature === listSignature) return;
   listSignature = signature;
   closeWordPreview();
   const rows = document.createDocumentFragment();
-  if (!data.rows.length) {
-    const paragraph = document.createElement("p");
-    paragraph.textContent = el("search").value || el("filter").value ? "没有符合条件的单词。" : "还没有添加单词。";
-    rows.append(paragraph);
-  }
   for (const entry of data.rows) {
     const row = document.createElement("article");
     row.className = "word-row";
@@ -1328,6 +1330,51 @@ async function refreshLibrary(animate = false) {
 }
 
 function clearSelection() { selected.clear(); selectedAll = false; }
+function setLibrarySearchPending(pending) {
+  librarySearchPending = pending;
+  const list = el("word-list");
+  list.inert = pending;
+  list.setAttribute("aria-busy", String(pending));
+}
+
+function showLibraryEmpty({query, filter}, failed = false) {
+  const search = query.trim();
+  const trash = filter === "trash";
+  const action = el("library-empty-action");
+  const set = (title, detail, label, perform) => {
+    el("library-empty-title").textContent = title;
+    el("library-empty-detail").textContent = detail;
+    action.textContent = label;
+    action.onclick = perform;
+    el("library-empty").hidden = false;
+  };
+  const clearQuery = () => {
+    el("search").value = "";
+    el("search").focus();
+    runSearch();
+  };
+  const clearFilter = () => {
+    el("filter").value = "";
+    controls.syncSelect(el("filter"));
+    el("filter-control").focus();
+    runSearch();
+  };
+  if (failed) {
+    el("word-list").replaceChildren();
+    listSignature = undefined;
+    set("无法加载词库", "搜索和筛选条件已保留。", "重试", () => {
+      el("search").focus();
+      runSearch();
+    });
+  } else if (search) {
+    set(trash ? "回收站中没有匹配的单词" : "没有匹配的单词", "可以换个关键词，或清除搜索后再看。", "清除搜索", clearQuery);
+  } else if (filter) {
+    set(trash ? "回收站是空的" : "当前筛选没有单词", "可以返回全部单词。", trash ? "返回词库" : "清除筛选", clearFilter);
+  } else {
+    set("词库还是空的", "添加一个单词，或导入一批单词。", "添加单词", () => changeView("add"));
+  }
+}
+
 function updatePageButtons() {
   el("prev-page").disabled = listPage === 0;
   el("next-page").disabled = listPage + 1 >= listPages;
@@ -1336,8 +1383,14 @@ function updatePageButtons() {
 function runSearch() {
   clearSelection();
   listRequest++;
-  listPage = shownListPage = listPages = 0;
+  listPage = shownListPage = listPages = listTotal = 0;
+  closeWordPreview();
+  controls.close(false);
+  setLibrarySearchPending(true);
+  el("library-empty").hidden = true;
+  el("results").textContent = "正在搜索…";
   updatePageButtons();
+  showSelection();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     searchTimer = undefined;

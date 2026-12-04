@@ -1,10 +1,10 @@
-# LexiGo 3.5.9
+# LexiGo 3.6.0
 
 个人使用的英语词库与复习软件。支持 Windows 10/11 x64 和 Android 9 及以上。两端共用词典、SQLite 表结构、数据交换格式和复习逻辑。
 
 ## 使用
 
-Windows 运行对应版本的安装程序，先选择程序位置，再选择数据文件夹和桌面快捷方式。默认程序位置为 `%LOCALAPPDATA%\Programs\LexiGo`，默认数据文件夹为程序目录下的 `Data`。直接运行 `LexiGo.exe` 也可以使用便携模式。Windows 使用 WebView2 Runtime，窗口配置保存在数据目录的 `WebView2` 子目录。Android 安装 `LexiGo-Android-3.5.9.apk` 后打开「LexiGo」。运行无需安装 Go、Python 或数据库服务器。
+Windows 运行对应版本的安装程序，先选择程序位置，再选择数据文件夹和桌面快捷方式。默认程序位置为 `%LOCALAPPDATA%\Programs\LexiGo`，默认数据文件夹为程序目录下的 `Data`。直接运行 `LexiGo.exe` 也可以使用便携模式。Windows 使用 WebView2 Runtime，窗口配置保存在数据目录的 `WebView2` 子目录。Android 安装 `LexiGo-Android-3.6.0.apk` 后打开「LexiGo」。运行无需安装 Go、Python 或数据库服务器。
 
 启动时显示可滚动的使用手册。手册配有操作截图，涵盖添加单词、每日记忆与长期掌握、词库、统计、设置和备份迁移，并显示本平台的快捷键或手势。勾选「以后不再提示」并点「确认」后，可以从「设置 → 使用说明」随时重开。
 
@@ -123,7 +123,7 @@ Android 3.5.0 使用独立的包名和已保存的新发行签名，可与 3.3.1
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-脚本运行 Go 测试并生成便携版 `dist\LexiGo.exe` 和安装版 `dist\LexiGo-Setup-3.5.9.exe`。首次从源码构建需要取得 `go.mod` 和 `go.sum` 声明的依赖。已编入的词典、界面和应用图标无需重新下载。第三方依赖许可证见 `licenses/`，数据处理脚本在 `scripts/`。
+脚本运行 Go 测试并生成便携版 `dist\LexiGo.exe` 和安装版 `dist\LexiGo-Setup-3.6.0.exe`。首次从源码构建需要取得 `go.mod` 和 `go.sum` 声明的依赖。已编入的词典、界面和应用图标无需重新下载。第三方依赖许可证见 `licenses/`，数据处理脚本在 `scripts/`。
 
 也可用 `go test ./...` 单独测试核心规则。用 Python 3 运行 `python scripts/test_http.py 路径\LexiGo.exe` 可以在独立临时词库上测试离线工作流和中止进程后恢复。还可运行 `python scripts/test_portable.py .\dist\LexiGo.exe`，用独立临时目录验证 EXE 路径、移动后重新打开和隔离的旧库迁移。脚本经过 EXE 的 `--serve` 模式测试后端，WebView2 窗口的验证需在 Windows 上双击 EXE。
 
@@ -131,9 +131,10 @@ Android 的开发环境、签名方式和命令见 `android/README.md`。两端�
 
 ## GitHub 发行
 
-Android 和 Windows 共用一个发行标签，当前版本为 `v3.5.9`。公开附件为 Android APK、Windows Setup 和 Windows 便携版。Android 用户可直接使用 APK 覆盖安装同包名签名版本。
+Android 和 Windows 共用一个发行标签，当前版本为 `v3.6.0`。公开附件为 Android APK、Windows Setup 和 Windows 便携版。Android 用户可直接使用 APK 覆盖安装同包名签名版本。
 
-- 在主分支手动运行「LexiGo release」。两端并行构建。Android 使用 `LEXIGO_ANDROID_SIGNING` 并在 Android 16 验证全新安装及覆盖升级。Windows 在原生环境验证安装与便携数据。发布任务先验证草稿附件，公开后从下载地址匿名下载并核对三份附件的 SHA-256。发行说明列出 APK 的字节数及 SHA-256。
+- 日常提交不自动发版。要发版时，在主分支同步更新两端版本和发行说明，并将 `releases/ready-version.txt` 改成对应的新版本号；这会触发「LexiGo release」。仍可在主分支手动运行同一任务。
+- 两端并行构建。Android 使用 `LEXIGO_ANDROID_SIGNING` 并在 Android 16 验证全新安装及覆盖升级。Windows 在原生环境验证安装与便携数据。发布任务先验证草稿附件，公开后从下载地址匿名下载并核对三份附件的 SHA-256。发行说明列出 APK 的字节数及 SHA-256。
 - Android 构建产物保留 30 天。同版本 APK 下载异常时，运行「Repair Android release asset」，输入发行标签、该版本的发行运行编号和递增的附件修订号。任务使用同一标签提交的已验证 APK，上传到新的下载地址，重新下载校验后才撤下旧附件。
 - 「Android build」和「Windows build」可分别运行构建及验证。Android 的 `.idsig` 和校验文件留在 Actions 构建产物中。
 - Windows 公开发行沿用未做 Authenticode 签名的策略。具备 Windows 签名证书的构建机可以用 `LEXIGO_WINDOWS_SIGNING_THUMBPRINT` 指定证书并执行 `.\build.ps1 -Release`，生成已签名的安装版和便携版。

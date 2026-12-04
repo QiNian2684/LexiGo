@@ -2,6 +2,9 @@ name: LexiGo release
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [releases/ready-version.txt]
 
 permissions:
   contents: read
@@ -11,13 +14,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate the explicitly requested release version
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          version="$(cat releases/ready-version.txt)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          windows="$(sed -n 's/^!define VERSION "\([0-9.]*\)"$/\1/p' installer/LexiGo.nsi)"
+          manifest=android/src/main/AndroidManifest.xml
+          android="$(sed -n 's/.*android:versionName="\([0-9.]*\)".*/\1/p' "$manifest")"
+          [[ "$version" == "$windows" && "$version" == "$android" ]]
+          test -s "releases/v$version.md"
+
   android:
+    needs: version
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/android-release.yml
     secrets:
       LEXIGO_ANDROID_SIGNING: ${{ secrets.LEXIGO_ANDROID_SIGNING }}
 
   windows:
+    needs: version
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/windows-build.yml
 

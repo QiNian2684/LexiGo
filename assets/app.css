@@ -560,7 +560,10 @@ input[type=checkbox]:disabled { opacity: .55; cursor: default; }
   padding: .52rem 1.02rem; font-size: .88rem; color: var(--accent);
   background: var(--accent-soft);
 }
-.word-list > p { padding: 1.6rem 1.15rem; color: var(--muted); }
+.word-list[inert] { opacity: .45; }
+.library-empty { padding: 2rem 1rem; text-align: center; }
+.library-empty h2 { font-size: 1.08rem; }
+.library-empty p { margin: .4rem 0 .85rem; color: var(--secondary); }
 .word-row {
   display: grid; grid-template-columns: 1.125rem minmax(0, 1fr) auto; align-items: start;
   gap: .8rem; padding: .9rem 1rem; border-bottom: 1px solid var(--line);

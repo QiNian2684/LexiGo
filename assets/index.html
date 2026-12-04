@@ -198,7 +198,7 @@
         </div>
         <div class="batch-bar">
           <div class="selection-actions">
-            <button class="quiet" type="button" id="select-all">全选结果</button>
+          <button class="quiet" type="button" id="select-all" disabled>全选结果</button>
             <button class="quiet" type="button" id="clear-selection" hidden>取消选择</button>
             <span id="selection-count" aria-live="polite"></span>
           </div>
@@ -210,13 +210,18 @@
             <option value="restore">从回收站恢复</option>
             <option value="export">导出所选 CSV</option>
           </select>
-          <button class="quiet" type="button" id="export-list"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>导出当前结果</button>
+          <button class="quiet" type="button" id="export-list" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>导出当前结果</button>
         </div>
         <div class="lookup-bar" id="lookup-bar" hidden>
           <span id="lookup-status" role="status"></span>
           <button class="button outline small" type="button" id="retry-all" hidden>重试联网</button>
         </div>
         <div id="word-list" class="word-list"></div>
+        <div class="library-empty" id="library-empty" hidden>
+          <h2 id="library-empty-title"></h2>
+          <p id="library-empty-detail"></p>
+          <button class="button outline small" type="button" id="library-empty-action"></button>
+        </div>
         <div class="pagination">
           <span id="results" role="status"></span>
           <div><button id="prev-page" class="quiet" type="button" disabled>上一页</button><button id="next-page" class="quiet" type="button" disabled>下一页</button></div>
