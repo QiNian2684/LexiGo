@@ -30,18 +30,16 @@ verify_public_asset() {
 verify_public_apk_ranges() {
   local url="$1" original="$2" work="$3"
   local part="$work/apk-range.bin" headers="$work/apk-range.headers"
-  local size segment_size first last count status range
+  local size slice_size first last count status range
   size="$(stat --format=%s -- "$original")" || return
-  (( size > 0 )) || return 1
-  segment_size=$(( (size + 1) / 2 ))
-  for ((first = 0; first < size; first += segment_size)); do
-    last=$(( first + segment_size - 1 ))
-    if (( last >= size )); then
-      last=$(( size - 1 ))
-    fi
-    count=$(( last - first + 1 ))
+  slice_size=$(( size / 3 ))
+  (( slice_size > 0 )) || return 1
+  last=$(( size - 1 ))
+  # Chromium's three-stream download uses a full request and two open-ended ranges.
+  for first in "$slice_size" "$(( 2 * slice_size ))"; do
+    count=$(( size - first ))
     status="$(download_public_asset "$url" "$part" \
-      --range "$first-$last" --dump-header "$headers")" || return
+      --range "$first-" --dump-header "$headers")" || return
     if [[ "$status" == 200 ]]; then
       cmp -- "$original" "$part" || return
       printf 'Server returned a complete, byte-identical APK to the Range request.\n'
