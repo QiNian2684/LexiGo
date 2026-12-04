@@ -1586,7 +1586,7 @@ async function submitWords(event) {
     }
     const parts = [numbers];
     if (plan.reset) parts.push("将重新学习：" + plan.resetWords.join("、") + (plan.reset > plan.resetWords.length ? " 等" : ""),
-      "复习进度清零，资料、备注和历史保留。");
+      "复习进度清零；本次填入的词条资料覆盖旧值，空项保留旧值。更换例句但未提供译文时，不沿用旧译文。个人备注和学习历史保留。");
     if (plan.invalid.length) parts.push("将跳过无效项：" + plan.invalid.slice(0, 8).join("、"));
     ask("确认批量导入", parts.join("\n"), "确认导入", async () => {
       if (intent !== wordFileRequest || payload.text !== input.value) throw new Error("词表已变化，请重新预览。");

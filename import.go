@@ -251,6 +251,41 @@ type importPreview struct {
 	Token      string   `json:"token"`
 }
 
+// A repeat import updates supplied reference fields without touching personal
+// notes, card identity, or history. Empty fields ordinarily keep saved values.
+func (c *wordCard) applyImportedDetails(item importedWord) {
+	for _, field := range []struct {
+		dst *string
+		src string
+	}{
+		{&c.Meaning, item.Meaning}, {&c.POS, item.POS}, {&c.IPA, item.IPA},
+		{&c.IPAUK, item.IPAUK}, {&c.IPAUS, item.IPAUS},
+		{&c.Construction, item.Etymology}, {&c.MemoryTip, item.Note},
+		{&c.RawEtymology, item.RawEtymology}, {&c.Collocations, item.Collocations},
+	} {
+		if value := strings.TrimSpace(field.src); value != "" {
+			*field.dst = value
+		}
+	}
+	if value := strings.TrimSpace(item.Examples); value != "" && value != c.Examples {
+		c.Examples, c.ExampleBy = value, ""
+		// The previous translation belongs to a different sentence.
+		c.ExampleTranslation, c.ExampleTranslationBy = "", ""
+		if strings.TrimSpace(item.ExampleTranslation) == "" {
+			c.Lookup = "pending"
+		}
+	}
+	if value := strings.TrimSpace(item.ExampleTranslation); value != "" {
+		c.ExampleTranslation, c.ExampleTranslationBy = value, "manual"
+		if c.ExampleBy == "simple" || c.ExampleBy == "simple-mt" {
+			c.ExampleBy = "simple-edited"
+		}
+	}
+	if c.Lookup == "pending" && !c.needsOnline() {
+		c.Lookup = "done"
+	}
+}
+
 func (s *store) preview(items []importedWord) (importPreview, []importedWord) {
 	plan := importPreview{Total: len(items), Invalid: []string{}, ResetWords: []string{}}
 	seen := make(map[string]bool)
@@ -267,6 +302,14 @@ func (s *store) preview(items []importedWord) (importPreview, []importedWord) {
 		if seen[key] {
 			plan.Duplicates++
 			continue
+		}
+		if current := s.db.Words[key]; current != nil {
+			next := *current
+			next.applyImportedDetails(item)
+			if next.detailSize() > max(12000, current.detailSize()) {
+				plan.Invalid = append(plan.Invalid, word)
+				continue
+			}
 		}
 		seen[key] = true
 		item.Word = word
@@ -310,6 +353,7 @@ func (s *store) add(day string, items []importedWord, token string, dict *dictio
 		_, key, _ := normalize(item.Word)
 		if current := s.db.Words[key]; current != nil {
 			copy := *current
+			copy.applyImportedDetails(item)
 			old[key] = current
 			updates = append(updates, &copy)
 			continue

@@ -94,12 +94,12 @@ func TestGraduationReimportPreservesContentAndSameDayCredit(t *testing.T) {
 	if _, err := s.changeSettings("2026-11-16", options); err != nil {
 		t.Fatal(err)
 	}
-	plan := importTest(t, s, "2026-11-16", " Crucial , CRUCIAL ")
+	plan := importTest(t, s, "2026-11-16", "word,meaning,personalNote\n Crucial ,新的释义,不应覆盖已有个人备注\nCRUCIAL,更晚的一条,")
 	card = s.db.Words["crucial"]
 	if plan.Reset != 1 || plan.New != 0 || plan.Duplicates != 1 || len(s.db.Words) != 1 {
 		t.Fatalf("wrong reimport result: %+v", plan)
 	}
-	if card.Mastered || card.Streak != 0 || card.PersonalNote == "" || len(s.history(card)) != 10 || card.DailyCount != 0 || card.DailyDay != "" || card.LastPass != "" || card.Meaning == "" {
+	if card.Mastered || card.Streak != 0 || card.PersonalNote != "我的记忆笔记\n不应被覆盖" || len(s.history(card)) != 10 || card.DailyCount != 0 || card.DailyDay != "" || card.LastPass != "" || card.Meaning != "新的释义" {
 		t.Fatalf("reset changed unrelated data: %+v", card)
 	}
 	if r := passWord(t, s, "2026-11-16", 3); r.Credited || r.Reviewed != 1 || r.Due != 0 || card.Streak != 0 {

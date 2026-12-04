@@ -152,6 +152,25 @@ with tempfile.TemporaryDirectory() as temp:
             assert saved.get(field, '') == value, (field, saved.get(field, ''), value)
         duplicate = load(common.decode('utf-8-sig'), 'csv')
         assert (duplicate['new'], duplicate['reset']) == (2, 1)
+        replacement = {
+            'word': 'rewrite', 'pos': 'vt.', 'meaning': '改写文稿', 'examples': 'Please rewrite this memo.',
+            'exampleTranslation': '请改写这份备忘录。', 'etymology': 're-（重新）+ write（写）', 'note': '改稿',
+        }
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=list(replacement))
+        writer.writeheader()
+        writer.writerow(replacement)
+        assert load(buffer.getvalue(), 'csv')['reset'] == 1
+        updated = call('/api/card/rewrite')
+        for field, value in replacement.items():
+            assert updated[field] == value, (field, updated[field], value)
+        assert updated['personalNote'] == saved['personalNote'] and updated['ipa'] == saved['ipa']
+        assert load('rewrite', 'words')['reset'] == 1
+        assert call('/api/card/rewrite')['exampleTranslation'] == replacement['exampleTranslation']
+        assert load('word,examples,exampleTranslation\nrewrite,Rewrite the paragraph.,', 'csv')['reset'] == 1
+        updated = call('/api/card/rewrite')
+        assert updated['examples'] == 'Rewrite the paragraph.' and not updated['exampleTranslation']
+        assert updated['meaning'] == replacement['meaning']
         edited = call('/api/card/rewrite', {'note': '写错一句，整句重写。', 'etymology': 're- 再次 + write 写'})
         assert edited['note'] == '写错一句，整句重写。'
         assert edited['personalNote'] == saved['personalNote']
