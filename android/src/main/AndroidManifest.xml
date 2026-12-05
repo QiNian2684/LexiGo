@@ -1,5 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="cn.wordreview.app.lexigo.android" android:versionCode="364" android:versionName="3.6.4">
+    package="cn.wordreview.app.lexigo.android" android:versionCode="365" android:versionName="3.6.5">
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>

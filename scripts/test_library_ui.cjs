@@ -239,8 +239,60 @@ async function run(browser, viewport, android) {
     await css('nav button[data-view="settings"]').click();
     await css("#settings-learning-tab").click();
     assert.equal(await css("#first-review-mode").inputValue(), "combined");
+    await css('nav button[data-view="add"]').click();
+    // A failed write keeps the CSV and confirmation available. A committed
+    // write closes the dialog even if either independent refresh fails.
+    const makeCSV = word => "word,pos,meaning,examples,exampleTranslation,etymology,note\n" +
+      `${word},n.,测试资料,An example.,例句,构词,记忆提示`;
+    for (const [failure, word] of [["import-status", "terrain"], ["state", "harbor"], ["import", "anchor"]]) {
+      const endpoint = "**/api/" + failure;
+      let injectFailure = true;
+      let committed = 0;
+      let requests = 0;
+      const importRoute = async route => {
+        requests++;
+        if (failure === "import" && injectFailure) {
+          await route.fulfill({status: 503, json: {error: "测试：写入失败"}});
+          return;
+        }
+        const response = await route.fetch();
+        if (response.ok()) committed++;
+        await route.fulfill({response});
+      };
+      const refreshRoute = route => injectFailure && committed
+        ? route.fulfill({status: 503, json: {error: "测试：刷新失败"}}) : route.continue();
+      await page.route("**/api/import", importRoute);
+      if (failure !== "import") await page.route(endpoint, refreshRoute);
+      try {
+        const csv = makeCSV(word);
+        await input.fill(csv);
+        await importButton.click();
+        await css("#action-confirm").click();
+        if (failure === "import") {
+          await page.getByText("测试：写入失败", {exact: true}).waitFor();
+          assert.equal(await css("#action-dialog").isVisible(), true);
+          assert.equal(await input.inputValue(), csv);
+          assert.equal(committed, 0);
+          injectFailure = false;
+          await css("#action-confirm").click();
+        }
+        await css("#action-dialog").waitFor({state: "hidden"});
+        assert.equal(await input.inputValue(), "");
+        const status = failure === "import" ? "已导入 1 个单词。" :
+          "已导入 1 个单词。部分信息暂未刷新，可切换页面查看，无需重新导入。";
+        await page.getByText(status, {exact: true}).waitFor();
+        assert.equal(requests, failure === "import" ? 2 : 1);
+        assert.equal(committed, 1);
+        const history = await context.request.get(new URL("/api/history/" + word, url).href);
+        assert.equal(history.status(), 200);
+        assert.deepEqual((await history.json()).map(entry => entry.kind), ["add"]);
+      } finally {
+        await page.unroute("**/api/import", importRoute);
+        if (failure !== "import") await page.unroute(endpoint, refreshRoute);
+      }
+    }
     assert.deepEqual(failures, []);
-    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, empty and stale searches, selection, and first-review settings.`);
+    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, empty and stale searches, selection, first-review settings, and import recovery.`);
   } finally {
     await context?.close();
     app.kill();

@@ -1719,9 +1719,20 @@ async function submitWords(event) {
         input.value = "";
         clearWordFile();
       }
-      message("import-status");
-      await updateImportStatus();
-      await refreshState();
+      importPending = false;
+      message("import-lookup");
+      const done = `已导入 ${result.keys.length} 个单词。`;
+      message("import-status", done);
+      // The write has committed. Refreshes must not keep the write dialog
+      // open or offer to submit the same batch again.
+      const completedIntent = wordFileRequest;
+      Promise.allSettled([updateImportStatus(), refreshState()]).then(results => {
+        if (imported !== result.keys || wordFileRequest !== completedIntent ||
+            el("import-status").textContent !== done) return;
+        if (results.some(result => result.status === "rejected")) {
+          message("import-status", done + "部分信息暂未刷新，可切换页面查看，无需重新导入。");
+        }
+      });
     });
   } catch (error) {
     if (intent === wordFileRequest) message("import-status", error.message);
