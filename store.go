@@ -146,29 +146,6 @@ func (s *store) reset(card *wordCard, day string, extra bool) {
 	s.advance(card)
 }
 
-func (s *store) relearnInOne(day string, card *wordCard) bool {
-	if card.RelearnDay != "" && card.RelearnDay == day {
-		return true
-	}
-	if !s.db.Settings.RelearnOnce || card.DailyDay != "" {
-		return false
-	}
-	// A manual reset can precede the first actual review by several days.
-	// Practice and independent recall leave the ordinary learning cycle open.
-	for _, item := range slices.Backward(s.db.Events) {
-		if item.Card != card.ID || item.Undone {
-			continue
-		}
-		switch item.Kind {
-		case "reset":
-			return true
-		case "add", "reimport":
-			return false
-		}
-	}
-	return false
-}
-
 type voteResult struct {
 	reviewState
 	Graduated     bool `json:"graduated"`
@@ -206,23 +183,8 @@ func (s *store) recordVote(day, key string, version int, order uint64, remembere
 	if entry.Recall {
 		card.recordAnswer(day, remembered, &entry)
 	} else {
-		options := s.db.Settings
-		credited := session.credited[card.ID]
-		relearning := s.relearnInOne(day, card)
-		if relearning {
-			options.DailyGoal = 1
-			card.RelearnDay = day
-		}
-		// DailyDay survives a change of study day. An ordinary answer sets
-		// it, and a new learning cycle or undo of its first answer clears it.
-		entry.FirstTryMastered = options.FirstTryMastery && !relearning && remembered && !passToday && before.DailyDay == ""
-		if entry.FirstTryMastered {
-			options.DailyGoal = 1
-			// A fresh cycle records one actual study day even if a cycle
-			// that was reset had already credited this date.
-			credited = false
-		}
-		card.answer(day, remembered, passToday, options, credited, session.votes, &entry)
+		rule := s.ordinaryDayRule(day, card, passToday)
+		card.answer(day, remembered, passToday, rule, session.credited[card.ID], session.votes, &entry)
 	}
 
 	s.db.Events = append(s.db.Events, entry)
@@ -304,13 +266,14 @@ func (s *store) undo(day string) (reviewState, error) {
 	firstEvent := index
 	var adjusted *event
 	var previous event
-	if !item.Recall && card.DailyDay == day && card.RelearnDay != day && card.DailyTarget != s.db.Settings.DailyGoal {
+	target := card.retryTarget(day, s.db.Settings.DailyGoal)
+	if !item.Recall && card.DailyDay == day && card.DailyTarget != target {
 		last := s.latestAnswerIndexes(day)
 		if i, ok := last[card.ID]; ok {
 			firstEvent, adjusted = i, &s.db.Events[i]
 			previous = *adjusted
 		}
-		card.reviseDailyGoal(day, s.db.Settings, s.attendance(day).credited[card.ID], adjusted)
+		card.reviseDailyGoal(day, target, s.attendance(day).credited[card.ID], adjusted)
 	}
 	card.Mastered = card.Mastered || card.qualifiesForMastery(s.db.Settings.Goal, card.ID, s.db.Events)
 	if err := s.save([]string{card.Key}, firstEvent); err != nil {
@@ -374,11 +337,15 @@ func (s *store) updateSettings(day, floor string, target settings) (reviewState,
 			oldProgress[key] = card.progress
 			card.Mastered = true
 		}
-		if card.Deleted || card.Mastered || card.DailyDay != day || card.RelearnDay == day || card.passedOn(day) || card.DailyTarget == target.DailyGoal {
+		if old.DailyGoal == target.DailyGoal || card.Deleted || card.Mastered || card.DailyDay != day || card.passedOn(day) {
+			continue
+		}
+		dailyTarget := card.retryTarget(day, target.DailyGoal)
+		if card.DailyTarget == dailyTarget {
 			continue
 		}
 		var lastAnswer *event
-		if card.DailyCount >= target.DailyGoal {
+		if card.DailyCount >= dailyTarget {
 			if last == nil {
 				last = s.latestAnswerIndexes(day)
 				credited = s.attendance(day).credited
@@ -393,7 +360,7 @@ func (s *store) updateSettings(day, floor string, target settings) (reviewState,
 		}
 		keys = append(keys, key)
 		oldProgress[key] = card.progress
-		card.reviseDailyGoal(day, target, credited[card.ID], lastAnswer)
+		card.reviseDailyGoal(day, dailyTarget, credited[card.ID], lastAnswer)
 		if lastAnswer != nil && card.qualifiesForMastery(target.Goal, card.ID, s.db.Events) {
 			card.Mastered = true
 		}
@@ -528,20 +495,27 @@ type listResult struct {
 	Goal    int       `json:"goal"`
 }
 
-func (s *store) list(selecting selection, page int) listResult {
+func (s *store) list(selecting selection, page int, all bool) listResult {
 	matched := s.matching(selecting)
-	const pageSize = 24
-	pages := (len(matched) + pageSize - 1) / pageSize
-	page = max(0, min(page, pages-1))
-	result := listResult{Rows: []cardRow{}, Total: len(matched), Page: page, Pages: pages, Goal: s.db.Settings.Goal}
+	result := listResult{Total: len(matched), Goal: s.db.Settings.Goal}
+	if all {
+		if len(matched) > 0 {
+			result.Pages = 1
+		}
+	} else {
+		const pageSize = 24
+		result.Pages = (len(matched) + pageSize - 1) / pageSize
+		result.Page = max(0, min(page, result.Pages-1))
+		start := result.Page * pageSize
+		matched = matched[start:min(len(matched), start+pageSize)]
+	}
 	for _, card := range s.db.Words {
 		if card.Lookup == "pending" && !card.Deleted {
 			result.Pending++
 		}
 	}
-	start := page * pageSize
-	end := min(len(matched), start+pageSize)
-	for _, item := range matched[start:end] {
+	result.Rows = make([]cardRow, 0, len(matched))
+	for _, item := range matched {
 		meaning, _, _ := strings.Cut(item.Meaning, "\n")
 		runes := []rune(meaning)
 		if len(runes) > 76 {

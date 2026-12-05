@@ -476,7 +476,7 @@ func (a *application) handler() http.Handler {
 		query := r.URL.Query()
 		page, _ := strconv.Atoi(query.Get("page"))
 		a.store.mu.Lock()
-		data := a.store.list(selection{Query: query.Get("query"), Filter: query.Get("filter"), Sort: query.Get("sort")}, page)
+		data := a.store.list(selection{Query: query.Get("query"), Filter: query.Get("filter"), Sort: query.Get("sort")}, page, query.Get("all") == "true")
 		paused, online := time.Now().Before(a.paused), a.store.db.Settings.Online
 		a.store.mu.Unlock()
 		respond(w, 200, struct {

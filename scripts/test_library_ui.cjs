@@ -31,6 +31,10 @@ async function run(browser, viewport, android) {
     page.on("pageerror", error => failures.push(error.message));
     const css = selector => page.locator(selector);
     const visible = text => css("#library-view").getByText(text, {exact: true}).waitFor({state: "visible"});
+    const choose = async (control, option) => {
+      await css("#" + control + "-control").click();
+      await page.getByRole("option", {name: option, exact: true}).click();
+    };
     if (android) {
       const cssText = await readFile(join(__dirname, "../assets/android.css"), "utf8");
       await page.route("**/android.css", route => route.fulfill({contentType: "text/css", body: cssText}));
@@ -104,7 +108,7 @@ async function run(browser, viewport, android) {
     const preview = await post("/api/import-preview", payload);
     await post("/api/import", {...payload, token: preview.token});
     await css('nav button[data-view="library"]').click();
-    await visible("共 2 个 · 第 1 / 1 页");
+    await visible("共 2 个");
     assert.equal(await css("#word-list input[type=checkbox]:visible").count(), 0);
     if (android) {
       const card = css(".word-main").first();
@@ -120,7 +124,7 @@ async function run(browser, viewport, android) {
       assert.equal(await css("#word-list input[type=checkbox]:visible").count(), 0);
     }
     await css("#toggle-selection").click();
-    await css("#select-all").click();
+    await choose("selection-scope", "全选结果");
     await visible("已选 2 个");
 
     // Force an older successful request to finish after the newer search.
@@ -138,7 +142,7 @@ async function run(browser, viewport, android) {
       } else await route.continue();
     });
     await css("#search").fill("crucial");
-    assert.equal(await css("#select-all").isEnabled(), false);
+    assert.equal(await css("#selection-scope-control").isEnabled(), false);
     assert.equal(await css("#export-list").isEnabled(), false);
     assert.equal(await css("#word-list").getAttribute("aria-busy"), "true");
     try {
@@ -150,14 +154,14 @@ async function run(browser, viewport, android) {
     await late;
     await visible("没有匹配的单词");
     await css("#library-empty-action").click();
-    await visible("共 2 个 · 第 1 / 1 页");
+    await visible("共 2 个");
     assert.ok(await css("#search").evaluate(node => node === document.activeElement));
 
     await css("#filter-control").click();
     await page.getByRole("option", {name:"回收站", exact:true}).click();
     await visible("回收站是空的");
     await css("#library-empty-action").click();
-    await visible("共 2 个 · 第 1 / 1 页");
+    await visible("共 2 个");
     assert.match(await css("#filter-control").innerText(), /全部单词/);
 
     await page.route("**/api/cards?*", route => new URL(route.request().url()).searchParams.get("query") === "subtle"
@@ -168,49 +172,75 @@ async function run(browser, viewport, android) {
     assert.equal(await css("#export-list").isEnabled(), false);
     await page.unroute("**/api/cards?*");
     await css("#library-empty-action").click();
-    await visible("共 1 个 · 第 1 / 1 页");
+    await visible("共 1 个");
     assert.equal(await css("#search").inputValue(), "subtle");
     assert.equal(await css("#word-list").getAttribute("aria-busy"), "false");
 
-    const batchWords = Array.from({length: 60}, (_, index) =>
+    const batchWords = Array.from({length: 124}, (_, index) =>
       "sample " + String.fromCharCode(97 + Math.floor(index / 26), 97 + index % 26));
     const batchPayload = {text: batchWords.join("\n"), format: "words"};
     const batchPreview = await post("/api/import-preview", batchPayload);
     await post("/api/import", {...batchPayload, token: batchPreview.token});
     await css("#search").fill("sample ");
-    await visible("共 60 个 · 第 1 / 3 页");
-    await css("#sort-control").click();
-    await page.getByRole("option", {name:"英文 Z–A", exact:true}).click();
-    await css('[data-word-key="sample ch"]').waitFor({state:"visible"});
-    await css("#select-first").click();
+    await visible("共 124 个");
+    await choose("sort", "英文 Z–A");
+    await css(`[data-word-key="${batchWords.at(-1)}"]`).waitFor({state:"visible"});
+    assert.equal(await css("#word-list .word-row").count(), 48);
+    assert.equal(await css("#prev-page, #next-page").count(), 0);
+    await choose("selection-scope", "选前 N 个");
     await css("#first-selection-count").fill("50");
     await css("#first-selection-submit").click();
     await visible("已选 50 个");
-    await css("#next-page").click();
-    await visible("共 60 个 · 第 2 / 3 页");
-    await css("#next-page").click();
-    await visible("共 60 个 · 第 3 / 3 页");
-    await css('[data-word-key="sample aa"]').waitFor({state:"visible"});
-    assert.equal(await css("#word-list input:checked").count(), 2, "the first 50 must span all three pages");
-    await css("#invert-selection").click();
-    await visible("已选 10 个");
-    assert.equal(await css("#word-list input:checked").count(), 10);
-    await css("#batch-action-control").click();
-    await page.getByRole("option", {name:"重新学习", exact:true}).click();
-    assert.equal(await css("#action-title").innerText(), "重新学习 · 10 个单词");
-    assert.equal(await css("#action-words-list").textContent(), batchWords.slice(0, 10).reverse().join("、"));
+    for (const rendered of [96, 124]) {
+      await css(".shell").evaluate(shell => shell.scrollTo({top: shell.scrollHeight}));
+      await page.waitForFunction(rendered => document.querySelector("#word-list").childElementCount === rendered, rendered);
+    }
+    assert.deepEqual(await css("#word-list .word-row").evaluateAll(rows => rows.map(row => row.dataset.wordKey)),
+      [...batchWords].reverse(), "scrolling should reveal the entire ordered result without duplicates");
+    assert.equal(await css("#word-list input:checked").count(), 50);
+    await choose("selection-scope", "反选");
+    await visible("已选 74 个");
+    assert.equal(await css("#word-list input:checked").count(), 74);
+    await choose("batch-action", "重新学习");
+    assert.equal(await css("#action-title").innerText(), "重新学习 · 74 个单词");
+    assert.equal(await css("#action-words-list").textContent(), batchWords.slice(0, 74).reverse().join("、"));
     const submitted = page.waitForRequest(request => request.url().endsWith("/api/batch/reset"));
     await css("#action-confirm").click();
-    assert.deepEqual((await submitted).postDataJSON().keys, batchWords.slice(0, 10).reverse());
+    assert.deepEqual((await submitted).postDataJSON().keys, batchWords.slice(0, 74).reverse());
     await css("#action-dialog").waitFor({state:"hidden"});
     assert.equal(await css("#word-list input[type=checkbox]:visible").count(), 0);
+    const offset = await css(".shell").evaluate(shell => shell.scrollTop);
+    assert.ok(offset > 0, "batch operations should keep the list position");
     await css('nav button[data-view="settings"]').click();
-    assert.equal(await css("#relearn-once").isChecked(), false);
-    const saved = page.waitForResponse(response => response.url().endsWith("/api/settings") && response.status() === 200);
-    await css("#relearn-once").check();
-    assert.equal((await (await saved).json()).settings.relearnOnce, true);
+    await css("#first-review-mode-control").waitFor({state:"visible"});
+    assert.equal(await css("#first-review-mode").inputValue(), "regular");
+    for (const [option, firstTryMastery, relearnOnce] of [
+      ["首答对即掌握", true, false],
+      ["手动重学首日一次", false, true],
+      ["两种捷径同时使用", true, true],
+    ]) {
+      const saved = page.waitForResponse(response => response.url().endsWith("/api/settings") && response.status() === 200);
+      await choose("first-review-mode", option);
+      const {settings} = await (await saved).json();
+      assert.equal(!!settings.firstTryMastery, firstTryMastery);
+      assert.equal(!!settings.relearnOnce, relearnOnce);
+    }
+    await css("#settings-learning-tab").press("ArrowRight");
+    assert.equal(await css("#settings-display-tab").getAttribute("aria-selected"), "true");
+    assert.equal(await css("#show-ipa").isVisible(), true);
+    assert.equal(await css("#shortcut-settings").isVisible(), !android);
+    await css("#settings-data-tab").click();
+    assert.equal(await css("#transfer-export").isVisible(), true);
+    assert.equal(await css("#first-review-mode-control").isVisible(), false);
+    await css('nav button[data-view="library"]').click();
+    await visible("共 124 个");
+    assert.equal(await css("#word-list .word-row").count(), 124);
+    assert.ok(Math.abs(await css(".shell").evaluate(shell => shell.scrollTop) - offset) < 2, "settings should restore the word list position");
+    await css('nav button[data-view="settings"]').click();
+    await css("#settings-learning-tab").click();
+    assert.equal(await css("#first-review-mode").inputValue(), "combined");
     assert.deepEqual(failures, []);
-    console.log(`Library UI PASS (${viewport.width}px): empty and stale searches, sorting, multi-select, cross-page actions and relearn setting.`);
+    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, empty and stale searches, selection, and first-review settings.`);
   } finally {
     await context?.close();
     app.kill();

@@ -18,7 +18,7 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 	if count, err := s.batch(resetDay, selection{All: true}, "reset"); err != nil || count != 1 {
 		t.Fatalf("batch relearn: %d, %v", count, err)
 	}
-	if face := s.review(firstDay).Current; face == nil || face.DailyTarget != 1 {
+	if face := s.review(firstDay).Current; face == nil || face.DailyTarget != 1 || face.FirstRule != relearnOneSuccess {
 		t.Fatalf("the first actual review day needs one correct answer: %+v", face)
 	}
 	if result := nextVote(t, s, firstDay, false); result.DailyTarget != 1 || result.DayPassed {
@@ -56,7 +56,8 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 	if !got.DayPassed || !got.Credited || got.Graduated || got.DailyTarget != 1 || got.TaskDone != 1 {
 		t.Fatalf("the first day should finish without shortcut mastery: %+v", got)
 	}
-	if state, err := copy.undo(firstDay); err != nil || state.Current == nil || state.Current.DailyTarget != 1 || state.TaskDone != 0 {
+	if state, err := copy.undo(firstDay); err != nil || state.Current == nil || state.Current.DailyTarget != 1 ||
+		state.Current.FirstRule != relearnOneSuccess || state.TaskDone != 0 {
 		t.Fatalf("undo must restore the active first-day target: %+v, %v", state, err)
 	}
 	nextVote(t, copy, firstDay, true)

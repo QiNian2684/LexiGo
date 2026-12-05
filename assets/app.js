@@ -6,6 +6,12 @@ const mobile = document.body.classList.contains("platform-android");
 const windowsReview = document.documentElement.dataset.reviewShortcuts === "windows";
 const shell = document.querySelector(".shell");
 const controls = window.WordReviewControls;
+const wordList = el("word-list");
+const libraryTail = el("library-tail");
+const libraryBatchSize = 48;
+const libraryObserver = globalThis.IntersectionObserver && new IntersectionObserver(entries => {
+  if (entries.some(entry => entry.isIntersecting) && view === "library" && !librarySearchPending) appendLibraryRows();
+}, {root: mobile || windowsReview ? shell : null, rootMargin: "0px 0px 400px"});
 const wordPreview = el("word-preview");
 const reviewFrame = el("review-frame");
 const flashcard = el("flashcard");
@@ -27,6 +33,13 @@ const navigationButtons = [...navigation.querySelectorAll("button[data-view]")];
 const navigationIndicator = navigation.querySelector(".nav-indicator");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const views = ["review", "add", "library", "stats", "settings"];
+const settingsTabs = all("#settings-tabs [role='tab']");
+const firstReviewModes = {
+  regular: {firstTryMastery: false, relearnOnce: false, help: "每个词按当天和长期掌握的规则学习。"},
+  mastery: {firstTryMastery: true, relearnOnce: false, help: "这一轮首次作答正确即长期掌握，首答错则按普通规则。适用于新词、重新导入和手动重学的词。"},
+  relearn: {firstTryMastery: false, relearnOnce: true, help: "从词库手动重学的词，第一次复习当天答对一次即可完成当天，后续继续累计天数。"},
+  combined: {firstTryMastery: true, relearnOnce: true, help: "新词和重新导入的词，首答正确即长期掌握。手动重学首日答对一次即可完成当天，掌握仍按累计天数判定。"},
+};
 const editFields = ["word", "meaning", "pos", "ipa", "ipaUK", "ipaUS", "examples",
   "exampleTranslation", "etymology", "collocations", "note", "personalNote"];
 const dayFormat = new Intl.DateTimeFormat("zh-CN", {
@@ -43,7 +56,6 @@ let answerAnimation;
 let revealRequest = 0;
 let voteBarAnimation;
 let voteBarVisible = false;
-let listAnimation;
 let settingsFrom = "review";
 let settingsOffset = 0;
 let studying = false;
@@ -63,18 +75,14 @@ let wordFileReading = false;
 let importPreviewPending = false;
 let imported = [];
 let importPending = false;
-let listPage = 0;
-let shownListPage = 0;
-let listPages = 0;
 let listRequest = 0;
-let listTotal = 0;
-let listSignature;
+let libraryRows = [];
+let libraryGoal;
+let libraryLookupActive = false;
 let searchTimer;
 let librarySearchPending = false;
 let preview, previewStart, previewDismiss;
 let librarySelecting = false;
-let selectionPending = false;
-let selectionRequest = 0;
 const selected = new Map();
 
 async function request(path, data, options = {}) {
@@ -194,12 +202,15 @@ function renderReview() {
     el("word").textContent = current.word;
     el("word").classList.toggle("long-word", current.word.length > 18);
     el("streak").hidden = !!practice;
-    const regularProgress = `今日连对 ${current.dailyCount} / ${current.dailyTarget}`;
+    const regularProgress = current.firstRule === "mastery" ? "首答正确即掌握"
+      : current.firstRule === "relearn-once" ? "重学首日 · 答对一次完成当天"
+      : `今日连对 ${current.dailyCount} / ${current.dailyTarget}`;
     const recallProgress = current.recallRetesting
       ? `易错词回顾 · 今日连对 ${current.recallCount || 0} / 3`
       : "易错词回顾 · 答对即通过";
     el("streak").textContent = practice ? "" : (current.recallPending || current.recall)
-      ? (current.recall ? recallProgress : `${recallProgress} · 普通复习 ${current.dailyCount} / ${current.dailyTarget}`)
+      ? (current.recall ? recallProgress : `${recallProgress} · ${regularProgress}`)
+      : current.firstRule === "mastery" ? regularProgress
       : regularProgress + " · " + masteryProgress(current.streak, next.settings.goal);
     updateVoice();
   }
@@ -931,10 +942,6 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
   }
   pageTransition?.skipTransition();
   fallbackPageAnimation?.cancel();
-  if (listAnimation) {
-    listAnimation.cancel();
-    listAnimation = undefined;
-  }
   if (reducedMotion.matches) {
     update();
     return;
@@ -1068,32 +1075,35 @@ function speak() {
 
 function libraryQuery() { return {query: el("search").value, filter: el("filter").value, sort: el("sort").value}; }
 
-function showSelection() {
+function showRowSelection(row) {
+  const target = row.querySelector(".selection-target");
+  const check = target.firstElementChild;
+  target.hidden = !librarySelecting;
+  check.checked = selected.has(row.dataset.wordKey);
+  row.toggleAttribute("data-selected", librarySelecting && check.checked);
+}
+
+function showSelection(row) {
   const count = selected.size;
-  const unavailable = librarySearchPending || selectionPending;
+  const unavailable = librarySearchPending || !libraryRows.length;
   const toggle = el("toggle-selection");
   toggle.textContent = librarySelecting ? "完成多选" : "多选";
   toggle.setAttribute("aria-pressed", String(librarySelecting));
-  toggle.disabled = !librarySelecting && (unavailable || !listTotal);
+  toggle.disabled = !librarySelecting && unavailable;
+  el("library-toolbar").toggleAttribute("data-selecting", librarySelecting);
   el("selection-actions").hidden = !librarySelecting;
-  el("batch-controls").hidden = !librarySelecting;
-  el("selection-count").textContent = count ? `已选 ${count} 个` : "";
-  el("clear-selection").disabled = unavailable || !count;
+  message("selection-count", count ? `已选 ${count} 个` : "");
+  const scope = el("selection-scope");
+  scope.disabled = unavailable;
+  scope.querySelector('[value="clear"]').disabled = !count;
+  controls.syncSelect(scope);
   el("batch-action").disabled = unavailable || !count;
-  for (const id of ["select-all", "invert-selection", "select-first", "first-selection-submit"]) {
-    el(id).disabled = unavailable || !listTotal;
-  }
-  el("export-list").disabled = librarySearchPending || !listTotal;
-  const list = el("word-list");
-  list.toggleAttribute("data-selecting", librarySelecting);
-  for (const row of list.children) {
-    const target = row.querySelector(".selection-target");
-    const check = target.firstElementChild;
-    target.hidden = !librarySelecting;
-    check.checked = selected.has(row.dataset.wordKey);
-    check.disabled = unavailable;
-    row.toggleAttribute("data-selected", librarySelecting && check.checked);
-  }
+  el("first-selection-submit").disabled = unavailable;
+  el("export-list").disabled = unavailable;
+  el("export-list").hidden = librarySelecting;
+  wordList.toggleAttribute("data-selecting", librarySelecting);
+  if (row) showRowSelection(row);
+  else for (const entry of wordList.children) showRowSelection(entry);
   const trash = el("filter").value === "trash";
   for (const option of el("batch-action").options) {
     option.hidden = option.value === "restore" ? !trash : ["reset", "remove", "retry"].includes(option.value) && trash;
@@ -1103,7 +1113,6 @@ function showSelection() {
 
 function showFirstSelection(show) {
   el("first-selection-form").hidden = !show;
-  el("select-first").setAttribute("aria-expanded", String(show));
   if (show) {
     el("first-selection-count").focus();
     el("first-selection-count").select();
@@ -1111,8 +1120,6 @@ function showFirstSelection(show) {
 }
 
 function clearSelection() {
-  selectionRequest++;
-  selectionPending = false;
   selected.clear();
   showFirstSelection(false);
 }
@@ -1126,34 +1133,19 @@ function setSelectionMode(active, focus = false) {
   if (focus) el("toggle-selection").focus({preventScroll: true});
 }
 
-function selectWord(entry, checked) {
-  if (!librarySelecting || librarySearchPending || selectionPending) return;
+function selectWord(entry, checked, row) {
+  if (!librarySelecting || librarySearchPending) return;
   if (checked) selected.set(entry.key, entry.word);
   else selected.delete(entry.key);
-  showSelection();
+  showSelection(row);
 }
 
-async function selectMatching({invert = false, limit = 0} = {}) {
-  if (!librarySelecting || librarySearchPending || selectionPending || !listTotal) return;
-  const requestID = ++selectionRequest;
-  const intent = viewRequest;
-  selectionPending = true;
+function selectMatching({invert = false, limit = libraryRows.length} = {}) {
+  if (!librarySelecting || librarySearchPending || !libraryRows.length) return;
+  const choices = invert ? libraryRows.filter(entry => !selected.has(entry.key)) : libraryRows.slice(0, limit);
+  clearSelection();
+  for (const entry of choices) selected.set(entry.key, entry.word);
   showSelection();
-  try {
-    const words = await api("/api/cards/selection?" + new URLSearchParams({...libraryQuery(), limit}));
-    if (requestID !== selectionRequest || !isViewDestination("library", intent)) return;
-    const choices = invert ? words.filter(entry => !selected.has(entry.key)) : words;
-    selected.clear();
-    for (const entry of choices) selected.set(entry.key, entry.word);
-    showFirstSelection(false);
-  } catch (error) {
-    if (requestID === selectionRequest && isViewDestination("library", intent)) showError(error);
-  } finally {
-    if (requestID === selectionRequest) {
-      selectionPending = false;
-      showSelection();
-    }
-  }
 }
 
 function cancelPreviewStart() {
@@ -1250,10 +1242,10 @@ function addWordPreview(target, row, entry, progress) {
     start.timer = setTimeout(() => {
       if (previewStart === start && (!hover || target.matches(":hover")) && !window.getSelection()?.toString()) {
         if (hover && !librarySelecting) openWordPreview(row, entry, progress, {x: start.x, y: start.y});
-        if (!hover && !selectionPending && !librarySearchPending) {
+        if (!hover && !librarySearchPending) {
           longPressed = true;
           setSelectionMode(true);
-          selectWord(entry, true);
+          selectWord(entry, true, row);
         }
       }
       if (previewStart === start) cancelPreviewStart();
@@ -1273,7 +1265,7 @@ function addWordPreview(target, row, entry, progress) {
   target.addEventListener("click", () => {
     if (longPressed) { longPressed = false; return; }
     if (window.getSelection()?.toString()) return;
-    if (librarySelecting) selectWord(entry, !selected.has(entry.key));
+    if (librarySelecting) selectWord(entry, !selected.has(entry.key), row);
     else if (mobile) openWordPreview(row, entry, progress);
   });
   target.addEventListener("pointermove", event => {
@@ -1340,88 +1332,127 @@ function addWordActions(row, entry, progress) {
   return actions;
 }
 
-async function refreshLibrary(animate = false) {
+async function refreshLibrary() {
   const requestID = ++listRequest;
   const intent = viewRequest;
   const current = () => requestID === listRequest && isViewDestination("library", intent);
   const query = libraryQuery();
   let data;
   try {
-    data = await api("/api/cards?" + new URLSearchParams({...query, page: listPage}));
+    data = await api("/api/cards?" + new URLSearchParams({...query, all: "true"}));
   } catch (error) {
     if (!current()) return;
-    listPage = shownListPage;
-    updatePageButtons();
-    if (librarySearchPending) showLibraryEmpty(query, true);
+    if (librarySearchPending || !libraryRows.length) {
+      setLibrarySearchPending(false);
+      el("results").textContent = "";
+      showLibraryEmpty(query, true);
+      showSelection();
+    }
     throw error;
   }
   if (!current()) return;
   setLibrarySearchPending(false);
-  listPage = shownListPage = data.page;
-  listPages = data.pages;
-  listTotal = data.total;
-  const status = `共 ${data.total} 个 · 第 ${listPages ? listPage + 1 : 0} / ${listPages} 页`;
+  const status = `共 ${data.total} 个`;
   if (el("results").textContent !== status) el("results").textContent = status;
-  updatePageButtons();
-  showSelection();
   el("lookup-bar").hidden = !data.pending;
   el("lookup-status").textContent = !data.online ? `有 ${data.pending} 个词待补充，联网查词已关闭。`
     : data.paused ? `在线词典暂时无法连接，${data.pending} 个词等待重试。` : `正在补充 ${data.pending} 个词。`;
   el("retry-all").hidden = !data.online || !data.paused;
-  el("library-empty").hidden = data.rows.length !== 0;
-  if (!data.rows.length) showLibraryEmpty(query);
-  const signature = JSON.stringify([data.rows, data.goal, listPage]);
-  if (signature === listSignature) return;
-  listSignature = signature;
-  closeWordPreview();
-  const rows = document.createDocumentFragment();
-  for (const entry of data.rows) {
-    const row = document.createElement("article");
-    row.className = "word-row";
-    row.dataset.wordKey = entry.key;
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.setAttribute("aria-label", "选择 " + entry.word);
-    check.onchange = () => selectWord(entry, check.checked);
-    const checkTarget = document.createElement("label");
-    checkTarget.className = "selection-target";
-    checkTarget.append(check);
-    const main = document.createElement("div");
-    main.className = "word-main";
-    const title = document.createElement("h3");
-    const spelling = document.createElement("span");
-    spelling.lang = "en";
-    spelling.textContent = entry.word;
-    const marker = document.createElement("span");
-    marker.className = "word-status" + (entry.deleted ? " trash" : entry.mastered ? " mastered" : "");
-    marker.textContent = entry.deleted ? "回收站" : entry.mastered ? (entry.legacyMastered ? "已掌握 · 旧规则" : "已掌握") : entry.lastTry ? "学习中" : "待复习";
-    title.append(spelling, marker);
-    const meaning = document.createElement("p");
-    meaning.textContent = entry.meaning || (entry.lookup === "pending" ? "等待词典补充" : "暂无中文释义");
-    const timing = document.createElement("small");
-    const progress = entry.legacyMastered ? `旧规则连续 ${entry.legacyStreak || 0} 次` :
-      masteryProgress(entry.streak, data.goal, entry.mastered);
-    const legacy = entry.legacyStreak && !entry.legacyMastered ? ` · 旧规则记录 ${entry.legacyStreak} 次` : "";
-    timing.textContent = `${progress}${legacy} · 错 ${entry.forgot} 次 · 最近复习 ${entry.lastTry || "—"}`;
-    main.append(title, meaning, timing);
-    addWordPreview(main, row, entry, timing.textContent);
-    row.append(checkTarget, main, addWordActions(row, entry, timing.textContent));
-    rows.append(row);
+  libraryLookupActive = data.online && data.pending > 0;
+  syncLibraryRows(data.rows, data.goal);
+  if (selected.size) {
+    const matches = new Map(libraryRows.map(entry => [entry.key, entry.word]));
+    for (const key of selected.keys()) {
+      if (matches.has(key)) selected.set(key, matches.get(key));
+      else selected.delete(key);
+    }
   }
-  const list = el("word-list");
-  list.replaceChildren(rows);
   showSelection();
-  if (animate === true && !pageTransition && !reducedMotion.matches && list.animate) {
-    listAnimation?.cancel();
-    listAnimation = list.animate([{opacity: .7}, {opacity: 1}], motionOptions("--motion-panel"));
+  el("library-empty").hidden = !!libraryRows.length;
+  if (!libraryRows.length) showLibraryEmpty(query);
+}
+
+function libraryRow(entry, goal) {
+  const row = document.createElement("article");
+  row.className = "word-row";
+  row.dataset.wordKey = entry.key;
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  check.setAttribute("aria-label", "选择 " + entry.word);
+  check.onchange = () => selectWord(entry, check.checked, row);
+  const checkTarget = document.createElement("label");
+  checkTarget.className = "selection-target";
+  checkTarget.append(check);
+  const main = document.createElement("div");
+  main.className = "word-main";
+  const title = document.createElement("h3");
+  const spelling = document.createElement("span");
+  spelling.lang = "en";
+  spelling.textContent = entry.word;
+  const marker = document.createElement("span");
+  marker.className = "word-status" + (entry.deleted ? " trash" : entry.mastered ? " mastered" : "");
+  marker.textContent = entry.deleted ? "回收站" : entry.mastered ? (entry.legacyMastered ? "已掌握 · 旧规则" : "已掌握") : entry.lastTry ? "学习中" : "待复习";
+  title.append(spelling, marker);
+  const meaning = document.createElement("p");
+  meaning.textContent = entry.meaning || (entry.lookup === "pending" ? "等待词典补充" : "暂无中文释义");
+  const timing = document.createElement("small");
+  const progress = entry.legacyMastered ? `旧规则连续 ${entry.legacyStreak || 0} 次` :
+    masteryProgress(entry.streak, goal, entry.mastered);
+  const legacy = entry.legacyStreak && !entry.legacyMastered ? ` · 旧规则记录 ${entry.legacyStreak} 次` : "";
+  timing.textContent = `${progress}${legacy} · 错 ${entry.forgot} 次 · 最近复习 ${entry.lastTry || "—"}`;
+  main.append(title, meaning, timing);
+  addWordPreview(main, row, entry, timing.textContent);
+  row.append(checkTarget, main, addWordActions(row, entry, timing.textContent));
+  showRowSelection(row);
+  return row;
+}
+
+function watchLibraryTail() {
+  libraryObserver?.unobserve(libraryTail);
+  libraryTail.hidden = wordList.childElementCount >= libraryRows.length;
+  if (!libraryTail.hidden) libraryObserver?.observe(libraryTail);
+}
+
+function appendLibraryRows() {
+  const start = wordList.childElementCount;
+  const end = libraryObserver ? start + libraryBatchSize : libraryRows.length;
+  const rows = document.createDocumentFragment();
+  for (const entry of libraryRows.slice(start, end)) rows.append(libraryRow(entry, libraryGoal));
+  wordList.append(rows);
+  watchLibraryTail();
+}
+
+function syncLibraryRows(entries, goal) {
+  const rendered = [...wordList.children];
+  const previous = libraryRows;
+  const sameGoal = libraryGoal === goal;
+  libraryRows = entries;
+  libraryGoal = goal;
+  if (!rendered.length) return appendLibraryRows();
+  // Keep unchanged rows in place so a background refresh preserves the scroll anchor.
+  const existing = new Map(rendered.map((node, index) => [node.dataset.wordKey, {node, entry: previous[index]}]));
+  const desired = entries.slice(0, Math.max(rendered.length, libraryBatchSize)).map(entry => {
+    const old = existing.get(entry.key);
+    return old && sameGoal && JSON.stringify(old.entry) === JSON.stringify(entry) ? old.node : libraryRow(entry, goal);
+  });
+  const retained = new Set(desired);
+  for (const node of rendered) {
+    if (retained.has(node)) continue;
+    if (preview?.row === node || previewStart?.row === node) closeWordPreview();
+    node.remove();
   }
+  let position = wordList.firstElementChild;
+  for (const node of desired) {
+    if (node === position) position = position.nextElementSibling;
+    else wordList.insertBefore(node, position);
+  }
+  watchLibraryTail();
 }
 
 function setLibrarySearchPending(pending) {
   librarySearchPending = pending;
-  const list = el("word-list");
-  list.inert = pending;
-  list.setAttribute("aria-busy", String(pending));
+  wordList.inert = pending;
+  wordList.setAttribute("aria-busy", String(pending));
 }
 
 function showLibraryEmpty({query, filter}, failed = false) {
@@ -1447,8 +1478,6 @@ function showLibraryEmpty({query, filter}, failed = false) {
     runSearch();
   };
   if (failed) {
-    el("word-list").replaceChildren();
-    listSignature = undefined;
     set("无法加载词库", "搜索和筛选条件已保留。", "重试", () => {
       el("search").focus();
       runSearch();
@@ -1462,34 +1491,31 @@ function showLibraryEmpty({query, filter}, failed = false) {
   }
 }
 
-function updatePageButtons() {
-  el("prev-page").disabled = listPage === 0;
-  el("next-page").disabled = listPage + 1 >= listPages;
+function clearLibraryResults() {
+  clearSelection();
+  listRequest++;
+  libraryRows = [];
+  libraryLookupActive = false;
+  closeWordPreview();
+  wordList.replaceChildren();
+  watchLibraryTail();
+  el("library-empty").hidden = true;
+  el("lookup-bar").hidden = true;
+  el("results").textContent = "";
 }
 
 function runSearch() {
-  clearSelection();
-  listRequest++;
-  listPage = shownListPage = listPages = listTotal = 0;
-  closeWordPreview();
+  clearLibraryResults();
   controls.close(false);
   setLibrarySearchPending(true);
-  el("library-empty").hidden = true;
+  pageScroller().scrollTo({top: 0});
   el("results").textContent = "正在搜索…";
-  updatePageButtons();
   showSelection();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
     searchTimer = undefined;
-    refreshLibrary(true).catch(showError);
+    if (view === "library") refreshLibrary().catch(showError);
   }, 130);
-}
-function usePage(delta) {
-  const page = listPage + delta;
-  if (page < 0 || page >= listPages) return;
-  listPage = page;
-  updatePageButtons();
-  refreshLibrary(true).catch(showError);
 }
 
 function ask(title, text, label, perform, danger = false, words = []) {
@@ -1529,7 +1555,13 @@ function batchAction(action, items, words) {
   if (action === "export") return exportCSV(items).catch(showError);
   if (!actions[action]) return;
   const [label, explain] = actions[action];
-  ask(`${label} · ${words.length} 个单词`, explain, label, async () => {
+  const rules = state?.settings;
+  let detail = explain;
+  if (action === "reset") {
+    if (rules?.relearnOnce) detail += " 重学首日答对一次即可完成当天，掌握仍按累计天数判定。";
+    else if (rules?.firstTryMastery) detail += " 重学后首答正确即可掌握。";
+  }
+  ask(`${label} · ${words.length} 个单词`, detail, label, async () => {
     await api("/api/batch/" + action, items);
     setSelectionMode(false);
     await refreshLibrary();
@@ -1841,6 +1873,22 @@ function commitExamDate() {
   settingsDraft.examDate = date === "12-20" ? undefined : date;
 }
 
+function selectSettingsTab(active) {
+  for (const tab of settingsTabs) {
+    const selected = tab === active;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    el(tab.getAttribute("aria-controls")).hidden = !selected;
+  }
+}
+
+function renderFirstReviewMode(value) {
+  const field = el("first-review-mode");
+  field.value = value;
+  el("first-review-help").textContent = firstReviewModes[value].help;
+  controls.syncSelect(field);
+}
+
 async function openSettings(intent) {
   await flushNote();
   if (!state) await refreshState(intent);
@@ -1852,8 +1900,11 @@ async function openSettings(intent) {
   el("custom-limit").value = prefs.limit || 20;
   el("goal").value = prefs.goal;
   el("daily-goal").value = prefs.dailyGoal;
-  el("first-try-mastery").checked = !!prefs.firstTryMastery;
-  el("relearn-once").checked = !!prefs.relearnOnce;
+  const mode = Object.keys(firstReviewModes).find(key => {
+    const {firstTryMastery, relearnOnce} = firstReviewModes[key];
+    return firstTryMastery === !!prefs.firstTryMastery && relearnOnce === !!prefs.relearnOnce;
+  });
+  renderFirstReviewMode(mode);
   el("study-rollover").value = prefs.rollover || "05:00";
   renderStudyRollover();
   el("online").checked = prefs.online;
@@ -1919,9 +1970,15 @@ function commitSetting(input) {
     } else settingsDraft.limit = Number(input.value);
     return;
   }
+  if (input.id === "first-review-mode") {
+    const {firstTryMastery, relearnOnce} = firstReviewModes[input.value];
+    Object.assign(settingsDraft, {firstTryMastery, relearnOnce});
+    renderFirstReviewMode(input.value);
+    return;
+  }
   const key = {
     "custom-limit": "limit", "daily-goal": "dailyGoal", goal: "goal",
-    "first-try-mastery": "firstTryMastery", "relearn-once": "relearnOnce", "show-ipa": "showIPA", online: "online",
+    "show-ipa": "showIPA", online: "online",
   }[input.id];
   if (!key || (input.id === "custom-limit" && input.hidden)) return;
   if (!input.validity.valid || (input.type === "number" && input.value === "")) {
@@ -1962,11 +2019,8 @@ async function showRestored() {
   studying = false;
   practice = undefined;
   clearAnswer();
-  clearSelection();
-  listRequest++;
-  listPage = shownListPage = listPages = 0;
-  updatePageButtons();
-  listSignature = undefined;
+  clearLibraryResults();
+  setLibrarySearchPending(false);
   imported = [];
   importPending = false;
   settingsDraft = settingsSaved = undefined;
@@ -2065,7 +2119,10 @@ if (mobile) {
       if (result.cancelled) return;
       if (kind === "import") {
         changeView("settings").then(() => {
-          if (view === "settings") showTransferPreview(result);
+          if (view === "settings") {
+            selectSettingsTab(el("settings-data-tab"));
+            showTransferPreview(result);
+          }
         });
       } else if (result.warning || result.filename) {
         message(target, result.warning || `已保存 ${result.filename}。`);
@@ -2541,6 +2598,24 @@ el("open-licenses").onclick = async event => {
     el("license-text").textContent = await response.text();
   } catch (error) { el("license-text").textContent = error.message; }
 };
+el("settings-tabs").onclick = event => {
+  if (settingsTabs.includes(event.target)) selectSettingsTab(event.target);
+};
+el("settings-tabs").onkeydown = event => {
+  const index = settingsTabs.indexOf(event.target);
+  if (index < 0 || event.isComposing) return;
+  const last = settingsTabs.length - 1;
+  const next = {
+    ArrowLeft: (index + last) % settingsTabs.length,
+    ArrowRight: (index + 1) % settingsTabs.length,
+    Home: 0, End: last,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const active = settingsTabs[next];
+  selectSettingsTab(active);
+  active.focus();
+};
 el("settings-form").addEventListener("change", event => {
   commitSetting(event.target);
   flushSettings().catch(() => {});
@@ -2615,18 +2690,27 @@ el("open-add").onclick = () => changeView("add");
 el("search").oninput = runSearch;
 el("filter").onchange = runSearch;
 el("sort").onchange = runSearch;
-el("prev-page").onclick = () => usePage(-1);
-el("next-page").onclick = () => usePage(1);
 el("toggle-selection").onclick = () => setSelectionMode(!librarySelecting);
-el("select-all").onclick = () => selectMatching();
-el("invert-selection").onclick = () => selectMatching({invert: true});
-el("select-first").onclick = () => showFirstSelection(el("first-selection-form").hidden);
+el("selection-scope").onchange = event => {
+  const scope = event.target;
+  const choice = scope.value;
+  scope.value = "";
+  controls.syncSelect(scope);
+  switch (choice) {
+    case "all": selectMatching(); break;
+    case "invert": selectMatching({invert: true}); break;
+    case "first": showFirstSelection(true); break;
+    case "clear": clearSelection(); showSelection(); break;
+  }
+};
 el("first-selection-form").onsubmit = event => {
   event.preventDefault();
   const count = el("first-selection-count").valueAsNumber;
-  if (Number.isSafeInteger(count) && count > 0) selectMatching({limit: Math.min(count, listTotal)});
+  if (Number.isSafeInteger(count) && count > 0) {
+    selectMatching({limit: count});
+    el("selection-scope-control").focus({preventScroll: true});
+  }
 };
-el("clear-selection").onclick = () => { clearSelection(); showSelection(); };
 el("batch-action").onchange = (event) => {
   batchAction(event.target.value, {keys: [...selected.keys()]}, [...selected.values()]);
   event.target.value = "";
@@ -2723,7 +2807,8 @@ setInterval(async () => {
   if (busy || swiping || pendingNavigation) return;
   tick++;
   try {
-    if (view === "library" && !searchTimer && !controls.isOpen() && !document.querySelector("dialog[open]")) await refreshLibrary();
+    if (view === "library" && libraryLookupActive && !searchTimer &&
+        !controls.isOpen() && !document.querySelector("dialog[open]")) await refreshLibrary();
     if (view === "add" && importPending) await updateImportStatus();
     if (view === "review" && revealed && answerExpanded() && state.settings.online &&
         (revealed.lookup === "pending" || revealed.translationPending)) {

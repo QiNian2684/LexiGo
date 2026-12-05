@@ -199,16 +199,19 @@
             <option value="reviews">复习次数最多</option>
           </select>
         </div>
-        <div class="batch-bar">
-          <button class="quiet" type="button" id="toggle-selection" aria-pressed="false" aria-controls="selection-actions">多选</button>
+        <div class="batch-bar" id="library-toolbar">
+          <span id="results" role="status"></span>
+          <output id="selection-count" hidden></output>
+          <button class="quiet" type="button" id="toggle-selection" aria-pressed="false" aria-controls="selection-actions" disabled>多选</button>
+          <button class="quiet" type="button" id="export-list" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>导出当前结果</button>
           <div class="selection-actions" id="selection-actions" hidden>
-            <button class="quiet" type="button" id="select-all">全选结果</button>
-            <button class="quiet" type="button" id="invert-selection">反选</button>
-            <button class="quiet" type="button" id="select-first" aria-expanded="false" aria-controls="first-selection-form">选前 N 个</button>
-            <button class="quiet" type="button" id="clear-selection">清空</button>
-            <span id="selection-count" aria-live="polite"></span>
-          </div>
-          <div id="batch-controls" hidden>
+            <select id="selection-scope" aria-label="选择范围" data-styled>
+              <option value="" hidden>选择范围</option>
+              <option value="all">全选结果</option>
+              <option value="invert">反选</option>
+              <option value="first">选前 N 个</option>
+              <option value="clear">清空选择</option>
+            </select>
             <select id="batch-action" aria-label="批量操作" data-styled disabled>
               <option value="">批量操作</option>
               <option value="remove">移入回收站</option>
@@ -218,7 +221,6 @@
               <option value="export">导出所选 CSV</option>
             </select>
           </div>
-          <button class="quiet" type="button" id="export-list" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>导出当前结果</button>
           <form class="first-selection" id="first-selection-form" hidden>
             <label for="first-selection-count">选择当前排序的前</label>
             <input id="first-selection-count" type="number" inputmode="numeric" min="1" step="1" value="50" required>
@@ -231,14 +233,11 @@
           <button class="button outline small" type="button" id="retry-all" hidden>重试联网</button>
         </div>
         <div id="word-list" class="word-list"></div>
+        <div id="library-tail" aria-hidden="true" hidden></div>
         <div class="library-empty" id="library-empty" hidden>
           <h2 id="library-empty-title"></h2>
           <p id="library-empty-detail"></p>
           <button class="button outline small" type="button" id="library-empty-action"></button>
-        </div>
-        <div class="pagination">
-          <span id="results" role="status"></span>
-          <div><button id="prev-page" class="quiet" type="button" disabled>上一页</button><button id="next-page" class="quiet" type="button" disabled>下一页</button></div>
         </div>
       </div>
     </section>
@@ -269,8 +268,13 @@
       <header class="page-heading">
         <h1 id="settings-title" tabindex="-1">设置</h1>
       </header>
+      <div class="settings-tabs" id="settings-tabs" role="tablist" aria-label="设置分类">
+        <button id="settings-learning-tab" type="button" role="tab" aria-selected="true" aria-controls="settings-learning">学习</button>
+        <button id="settings-display-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-display" tabindex="-1">界面与操作</button>
+        <button id="settings-data-tab" type="button" role="tab" aria-selected="false" aria-controls="settings-data" tabindex="-1">数据</button>
+      </div>
       <form id="settings-form" class="settings-layout" data-validation="study-settings-status">
-        <div class="settings-stack">
+        <div class="settings-panel" id="settings-learning" role="tabpanel" aria-labelledby="settings-learning-tab">
           <section class="card settings-group" aria-labelledby="learning-settings-title">
             <header><h2 id="learning-settings-title">学习规则</h2></header>
             <div class="setting-row setting-limit">
@@ -285,33 +289,29 @@
               </div>
             </div>
             <div class="setting-row">
-              <div class="setting-text"><label for="daily-goal">每日记忆所需连对次数</label><p>首次记忆要连对。后续复习首答通过即可完成当天任务，答错则重新连对。</p></div>
+              <div class="setting-text"><label for="daily-goal">当天完成</label><p>新词和答错的词须连对这些次数。已完成过一天的词，复习首答正确即可完成当天。</p></div>
               <div class="number-unit"><input type="number" inputmode="numeric" min="1" max="99" step="1" id="daily-goal" required><span aria-hidden="true">次</span></div>
             </div>
             <div class="setting-row">
-              <div class="setting-text"><label for="goal">长期掌握所需累计天数</label><p>每天完成记忆计 1 天。达标当天须首答记住。首答错时，完成天数照计，掌握顺延。</p></div>
+              <div class="setting-text"><label for="goal">长期掌握</label><p>累计完成这些学习日后，达标当天须首答正确。首答错时，完成天数照计，掌握顺延。</p></div>
               <div class="number-unit"><input type="number" inputmode="numeric" min="1" max="99" step="1" id="goal" required><span aria-hidden="true">天</span></div>
             </div>
-            <label class="setting-row switch-row">
-              <span class="setting-text">
-                <strong id="first-try-mastery-label">首次记住即掌握</strong>
-                <span class="setting-help" id="first-try-mastery-help">尚未作答的新词或重新学习的词，首答记住即掌握。首答错则按日复习。</span>
-              </span>
-              <input type="checkbox" role="switch" id="first-try-mastery" aria-labelledby="first-try-mastery-label" aria-describedby="first-try-mastery-help">
-              <span class="switch-indicator" aria-hidden="true"></span>
-            </label>
-            <label class="setting-row switch-row">
-              <span class="setting-text">
-                <strong id="relearn-once-label">重新学习首日答对一次</strong>
-                <span class="setting-help" id="relearn-once-help">在词库手动重新学习后，首个复习日答对一次即可完成当天任务，之后按长期掌握规则学习。</span>
-              </span>
-              <input type="checkbox" role="switch" id="relearn-once" aria-labelledby="relearn-once-label" aria-describedby="relearn-once-help">
-              <span class="switch-indicator" aria-hidden="true"></span>
-            </label>
+            <div class="setting-row first-review-setting">
+              <div class="setting-text"><label for="first-review-mode">首轮学习方式</label></div>
+              <div class="setting-control">
+                <select id="first-review-mode" aria-describedby="first-review-help" data-styled>
+                  <option value="regular">按普通规则</option>
+                  <option value="mastery">首答对即掌握</option>
+                  <option value="relearn">手动重学首日一次</option>
+                  <option value="combined">两种捷径同时使用</option>
+                </select>
+              </div>
+              <p class="setting-help" id="first-review-help"></p>
+            </div>
           </section>
 
-          <section class="card settings-group time-settings" aria-labelledby="time-settings-title">
-            <header><h2 id="time-settings-title">时间与考试</h2></header>
+          <details class="card settings-group settings-fold time-settings">
+            <summary><h2>时间与考试</h2><svg class="icon" aria-hidden="true"><use href="/icons.svg#down"/></svg></summary>
             <div class="setting-row time-setting">
               <div class="setting-text"><label for="study-rollover">学习日结束时间</label><p id="study-rollover-help">按本地时间换日，默认 05:00。</p></div>
               <div class="setting-control picker-control time-control">
@@ -338,16 +338,21 @@
                 </div>
               </div>
             </div>
-          </section>
+          </details>
 
-          <section class="card settings-group" aria-labelledby="review-display-title">
-            <header><h2 id="review-display-title">复习显示</h2></header>
-            <label class="setting-row switch-row"><span>在复习卡显示音标</span><input type="checkbox" role="switch" id="show-ipa"><span class="switch-indicator" aria-hidden="true"></span></label>
-          </section>
-          <p id="study-settings-status" class="inline-status error" role="alert" hidden></p>
+          <details class="card settings-group settings-fold">
+            <summary><h2>词典</h2><svg class="icon" aria-hidden="true"><use href="/icons.svg#down"/></svg></summary>
+            <label class="setting-row switch-row">
+              <span class="setting-text">
+                <strong>联网补充缺失的词典资料</strong>
+                <span class="setting-help">例句可来自 Wiktionary、Tatoeba 和 Wikipedia，公开例句通过 MyMemory 补译。自填例句和个人备注留在本机。</span>
+              </span>
+              <input type="checkbox" role="switch" id="online"><span class="switch-indicator" aria-hidden="true"></span>
+            </label>
+          </details>
         </div>
 
-        <div class="settings-stack">
+        <div class="settings-panel" id="settings-display" role="tabpanel" aria-labelledby="settings-display-tab" hidden>
           <section class="card settings-group" aria-labelledby="appearance-title">
             <header><h2 id="appearance-title">外观</h2></header>
             <fieldset class="theme-field">
@@ -359,6 +364,7 @@
               </div>
               <p id="theme-status" class="inline-status error" role="status" hidden></p>
             </fieldset>
+            <label class="setting-row switch-row"><span>在复习卡显示音标</span><input type="checkbox" role="switch" id="show-ipa"><span class="switch-indicator" aria-hidden="true"></span></label>
           </section>
 
           <section class="card settings-group" id="shortcut-settings" aria-labelledby="shortcut-settings-title" hidden>
@@ -377,10 +383,8 @@
             </div>
           </section>
 
-          <section class="card settings-group" aria-labelledby="dictionary-settings-title">
-            <header><h2 id="dictionary-settings-title">词典</h2><p>联网时，可从 Wiktionary、Tatoeba 和 Wikipedia 查找例句，并通过 MyMemory 补译公开例句。自填例句和个人备注保留在本机。</p></header>
-            <label class="setting-row switch-row"><span>联网补充缺失的词典资料</span><input type="checkbox" role="switch" id="online"><span class="switch-indicator" aria-hidden="true"></span></label>
-          </section>
+        </div>
+        <div class="settings-panel" id="settings-data" role="tabpanel" aria-labelledby="settings-data-tab" hidden>
           <section class="card settings-group data-controls" aria-labelledby="data-title">
             <header><h2 id="data-title">数据管理</h2><p>存储位置 <code id="storage-path">Data&#92;vocabulary.db</code></p></header>
             <div class="data-actions">
@@ -407,9 +411,10 @@
               <p class="data-guide">用「恢复备份」打开本地备份。可读取此前保存的 .learning 或 .json 文件，实际内容须通过校验。</p>
               <input id="restore-file" type="file" hidden>
             </div>
-            <p id="settings-status" class="inline-status" role="status" hidden></p>
           </section>
         </div>
+        <p id="study-settings-status" class="inline-status error" role="alert" hidden></p>
+        <p id="settings-status" class="inline-status" role="status" hidden></p>
       </form>
       <footer class="settings-footer">
         <button class="quiet" type="button" id="open-guide">使用说明</button>
@@ -467,7 +472,7 @@
               <dt><kbd data-shortcut-label="next">Enter</kbd></dt><dd>记录遗忘后，进入下一单词。</dd>
               <dt><kbd data-shortcut-label="undo">Ctrl + Z</kbd></dt><dd>撤销上一次作答。尚未翻页的「没记住」会原地撤销。</dd>
             </dl>
-            <p id="guide-custom-shortcuts" hidden>可在「设置 → 快捷键」修改这些按键或恢复默认值。</p>
+            <p id="guide-custom-shortcuts" hidden>可在「设置 → 界面与操作 → 快捷键」修改这些按键或恢复默认值。</p>
             <dl class="guide-controls" id="guide-android" hidden>
               <dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#down"/></svg> 向下滑</dt><dd>释义收起时，在复习正文向下滑可展开释义，日期、进度和卡片下方的空白都可以。展开后可正常上下滚动。</dd>
               <dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-left"/></svg> 向左滑</dt><dd>展开释义后，在卡片上向左滑，等同于选择「记住了」。已记录遗忘时，左滑会翻到下一词。</dd>
@@ -491,7 +496,7 @@
               <figcaption>在「设置 → 学习规则」调整连对次数和长期掌握所需天数。</figcaption>
             </figure>
           </div>
-          <p class="guide-note">「首次记住即掌握」适合筛出已经认识的词。「重新学习首日答对一次」适用于从词库手动重学的词，优先完成首日，再按累计天数学习。</p>
+          <p class="guide-note">在「首轮学习方式」选择「首答对即掌握」，可以筛出已经认识的词。选择「手动重学首日一次」，在词库重新学习的词首日答对一次即可完成当天，之后继续累计天数。两种方式同时使用时，手动重学采用后者。</p>
           <p class="guide-note">学习日默认在本机时间 05:00 换日，可在设置修改。每天回顾恰好 5 个学习日前答错次数最多的 10 个词。首答记住即通过。首答没记住时，当天需连对 3 次，即使完成也会顺延，直到某天首答记住。易错词计入今日进度，与普通复习重叠时只计一个词。</p>
         </section>
 
@@ -499,9 +504,9 @@
           <h3 id="guide-library"><svg class="icon" aria-hidden="true"><use href="/icons.svg#library"/></svg>查词与管理词库</h3>
           <div class="guide-layout">
             <div>
-              <p><strong>找到目标词。</strong> 搜索单词拼写或中文释义，也可以用筛选和排序缩小范围。<span id="guide-preview-tip">把鼠标停在词条上可预览详情。</span></p>
+              <p><strong>找到目标词。</strong> 搜索单词拼写或中文释义，也可以用筛选和排序缩小范围。往下滚动可继续浏览全部结果。<span id="guide-preview-tip">把鼠标停在词条上可预览详情。</span></p>
               <p><strong>记录自己的记法。</strong> 展开复习卡后，可以在「我的备注」写联想、易混点或例句。通过「编辑卡片资料」也能补充释义、音标和例句。编辑会自动保存。</p>
-              <p><strong>处理词条。</strong> 在一行右侧的更多菜单里可以查看学习历史或重新学习。点击「多选」或在 Android 长按单词进入多选。要重学错得最多的 50 个词，按错次从多到少排序，选择前 50 个，再点「批量操作 → 重新学习」。选择范围跨页，Android 返回键可退出多选。</p>
+              <p><strong>处理词条。</strong> 词条右侧的更多菜单里可以查看学习历史或重新学习。点击「多选」或在 Android 长按词条进入多选。要重学错得最多的 50 个词，先按错次从多到少排序，再用「选择范围」选前 50 个，最后点「批量操作 → 重新学习」。选择范围覆盖当前全部结果，Android 返回键可退出多选。</p>
               <p>内置词典可离线使用。如果词条缺少资料，可以在设置开启联网补充。</p>
             </div>
             <figure class="guide-figure">

@@ -137,11 +137,10 @@ body.platform-android.editing-input { grid-template-rows: minmax(0, 1fr); }
   padding: .77rem .75rem .48rem;
 }
 .platform-android .search-control { grid-column: 1 / -1; }
-.platform-android .batch-bar { padding: .15rem .75rem .53rem; gap: .36rem; }
-.platform-android .selection-actions { order: 1; flex: 1 1 100%; }
-.platform-android .first-selection { order: 2; }
-.platform-android #batch-controls { min-width: 0; }
-.platform-android #export-list { margin-inline-start: auto; padding-inline: .37rem; }
+.platform-android .batch-bar { padding: .3rem .75rem .53rem; gap: .36rem; }
+.platform-android .batch-bar[data-selecting] { padding-block-start: .53rem; }
+.platform-android .selection-actions { flex-basis: 100%; }
+.platform-android #export-list { padding-inline: .37rem; }
 .platform-android .word-row {
   gap: .37rem;
   padding: .8rem .55rem;
@@ -159,14 +158,13 @@ body.platform-android.editing-input { grid-template-rows: minmax(0, 1fr); }
 .platform-android .word-row h3 { gap: .27rem .38rem; font-size: 1.09rem; }
 .platform-android .row-actions .icon-button { width: 3rem; height: 3rem; }
 .platform-android .row-actions > .quiet { display: none; }
-.platform-android .pagination { padding-inline: .69rem; }
 
 .platform-android #settings-view {
   --settings-inset: .88rem;
   --settings-gap: .78rem;
   --settings-control-width: clamp(7.2rem, 35vw, 9.5rem);
 }
-.platform-android .settings-layout { grid-template-columns: minmax(0, 1fr); }
+.platform-android .settings-tabs { max-width: none; }
 .platform-android .setting-row { min-height: 3.4rem; padding-block: .58rem; }
 .platform-android .number-unit { width: 4.65rem; }
 .platform-android .theme-segments label > span { min-height: 3rem; }

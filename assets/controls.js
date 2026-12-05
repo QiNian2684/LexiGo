@@ -221,6 +221,9 @@
     trigger.setAttribute("aria-haspopup", "listbox");
     trigger.setAttribute("aria-expanded", "false");
     trigger.setAttribute("aria-controls", list.id);
+    if (select.hasAttribute("aria-describedby")) {
+      trigger.setAttribute("aria-describedby", select.getAttribute("aria-describedby"));
+    }
     const name = document.createElement("span");
     name.className = "visually-hidden";
     name.id = select.id + "-control-label";

@@ -24,6 +24,9 @@ func TestFirstTryMasteryForPreviouslyUnseenWord(t *testing.T) {
 		t.Fatal("new databases must default to the existing learning rules")
 	}
 	enableFirstTryMastery(t, s, day)
+	if face := s.review(day).Current; face == nil || face.FirstRule != firstSuccessMasters || face.DailyTarget != 1 {
+		t.Fatalf("the current card should show the available first-answer rule: %+v", face)
+	}
 	if got := nextVote(t, s, day, true); !got.Graduated || !got.DayPassed || !got.Credited ||
 		!got.TaskCompleted || got.DailyTarget != 1 || got.TaskDone != 1 || got.TaskTotal != 1 ||
 		got.Due != 0 || got.Mastered != 1 {
@@ -54,6 +57,9 @@ func TestFirstMissStillRequiresTheNormalLearningCycle(t *testing.T) {
 	}
 	if got := nextVote(t, s, first, false); got.DayPassed || got.DailyTarget != 2 {
 		t.Fatalf("a miss must start the original daily target: %+v", got)
+	}
+	if face := s.review(first).Current; face == nil || face.FirstRule != "" || face.DailyTarget != 2 {
+		t.Fatalf("a first miss should remove the shortcut from the current card: %+v", face)
 	}
 	if got := passWord(t, s, first, 2); got.Graduated || got.Mastered != 0 {
 		t.Fatalf("a correct retest was treated as a first answer: %+v", got)

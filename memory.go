@@ -2,12 +2,62 @@ package main
 
 import (
 	"math/rand/v2"
+	"slices"
 	"time"
 )
 
 type dailyReview struct {
 	count  int
 	target int
+}
+
+type firstReviewRule string
+
+const (
+	firstSuccessMasters firstReviewRule = "mastery"
+	relearnOneSuccess   firstReviewRule = "relearn-once"
+)
+
+type ordinaryDayRule struct {
+	dailyReview
+	retryTarget int
+	first       firstReviewRule
+}
+
+func (p progress) retryTarget(day string, normal int) int {
+	if p.RelearnDay != "" && p.RelearnDay == day {
+		return 1
+	}
+	return normal
+}
+
+func (s *store) ordinaryDayRule(day string, card *wordCard, passToday bool) ordinaryDayRule {
+	options := s.db.Settings
+	rule := ordinaryDayRule{dailyReview: card.dailyState(day, options.DailyGoal), retryTarget: options.DailyGoal}
+	if (card.RelearnDay != "" && card.RelearnDay == day) ||
+		(options.RelearnOnce && card.DailyDay == "" && s.manuallyReset(card.ID)) {
+		rule.first, rule.target, rule.retryTarget = relearnOneSuccess, 1, 1
+	} else if !passToday && options.FirstTryMastery && card.DailyDay == "" {
+		rule.first, rule.target = firstSuccessMasters, 1
+	}
+	return rule
+}
+
+func (s *store) manuallyReset(id uint64) bool {
+	// The cycle can start days after the reset. Practice and independent
+	// recall do not close the window for its first ordinary answer.
+	for _, item := range slices.Backward(s.db.Events) {
+		if item.Card != id || item.Undone {
+			continue
+		}
+		switch item.Kind {
+		case "reset":
+			return true
+		case "add", "reimport":
+			return false
+		}
+	}
+	return false
 }
 
 func (p progress) dailyState(day string, defaultTarget int) dailyReview {
@@ -24,14 +74,18 @@ func (p progress) passedOn(day string) bool {
 	return p.DailyDay == day && p.LastPass == day
 }
 
-func (p *progress) answer(day string, correct, passToday bool, options settings, dayAlreadyCredited bool, previousAnswers int, entry *event) {
+func (p *progress) answer(day string, correct, passToday bool, rule ordinaryDayRule, dayAlreadyCredited bool, previousAnswers int, entry *event) {
 	if p.DailyDay != day {
-		target := options.DailyGoal
+		target := rule.retryTarget
 		if correct {
-			target = p.dailyState(day, target).target
+			target = rule.target
 		}
 		p.DailyDay, p.DailyCount, p.DailyTarget = day, 0, target
 	}
+	if rule.first == relearnOneSuccess {
+		p.RelearnDay = day
+	}
+	entry.FirstTryMastered = correct && rule.first == firstSuccessMasters
 	p.recordAnswer(day, correct, entry)
 	if correct {
 		if passToday {
@@ -40,7 +94,8 @@ func (p *progress) answer(day string, correct, passToday bool, options settings,
 			p.DailyCount++
 		}
 		if p.DailyCount >= p.DailyTarget {
-			p.passDaily(day, dayAlreadyCredited, entry)
+			// A newly mastered cycle records one actual completion day.
+			p.passDaily(day, dayAlreadyCredited && !entry.FirstTryMastered, entry)
 			return
 		}
 	} else {
@@ -95,17 +150,17 @@ func (p progress) qualifiesForMastery(goal int, id uint64, history []event) bool
 	return first == "yes"
 }
 
-func (p *progress) reviseDailyGoal(day string, options settings, credited bool, lastAnswer *event) {
-	if p.DailyCount >= options.DailyGoal {
+func (p *progress) reviseDailyGoal(day string, target int, credited bool, lastAnswer *event) {
+	if p.DailyCount >= target {
 		// Recognize a pass on the existing correct answer so the history and
 		// statistics agree, without inserting an extra answer.
 		if lastAnswer == nil || lastAnswer.Kind != "yes" {
 			return
 		}
-		p.DailyCount = options.DailyGoal
+		p.DailyCount = target
 		p.passDaily(day, credited, lastAnswer)
 	}
-	p.DailyTarget = options.DailyGoal
+	p.DailyTarget = target
 }
 
 func (p progress) validDailyState() bool {

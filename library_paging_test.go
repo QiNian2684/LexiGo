@@ -20,13 +20,17 @@ func TestLibraryClampsPagesWithinFilteredResults(t *testing.T) {
 
 	check := func(criteria selection, requested, page, pages, total, rows int) listResult {
 		t.Helper()
-		result := s.list(criteria, requested)
+		result := s.list(criteria, requested, false)
 		if result.Page != page || result.Pages != pages || result.Total != total || len(result.Rows) != rows {
 			t.Fatalf("%+v page %d: got page %d/%d with %d of %d words", criteria, requested, result.Page, result.Pages, len(result.Rows), result.Total)
 		}
 		return result
 	}
 	check(selection{}, 4, 4, 44, 1036, 24)
+	all := s.list(selection{}, 44, true)
+	if all.Page != 0 || all.Pages != 1 || all.Total != 1036 || len(all.Rows) != 1036 || all.Rows[1035].Key != "word1035" {
+		t.Fatal("the continuous list must include the last word without any page requests")
+	}
 	check(selection{}, math.MaxInt, 43, 44, 1036, 4)
 	subset := selection{Query: "筛选"}
 	last := check(subset, 1, 1, 2, 25, 1)
@@ -60,7 +64,7 @@ func TestLibrarySortAndPrefixAcrossPages(t *testing.T) {
 		if len(matches) != 50 || !slices.Equal([]string{matches[0].Key, matches[1].Key}, test.first) {
 			t.Fatalf("sort %q returned the wrong prefix: %v", test.sort, matches)
 		}
-		page := s.list(criteria, 1)
+		page := s.list(criteria, 1, false)
 		if matches[24].Key != page.Rows[0].Key || page.Total != 59 {
 			t.Fatalf("sort %q: page and bulk order disagree: %+v", test.sort, page)
 		}
