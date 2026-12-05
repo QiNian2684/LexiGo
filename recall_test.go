@@ -87,7 +87,7 @@ func TestRollingRecallRanksSourceDayMissesAndRetriesOnFollowingDay(t *testing.T)
 	current := s.review(day).Current
 	card := s.db.Words[current.Key]
 	original := card.progress
-	hold, err := s.recordVote(day, card.Key, card.Reviews, card.Order, false, true, false)
+	hold, err := s.recordVote(day, card.Key, card.Reviews, card.Order, false, true, countAnswer)
 	if err != nil || !hold.Waiting || !hold.Current.Recall || hold.RecallDue != 10 || !hold.Current.RecallRetesting || hold.TaskDone != 0 {
 		t.Fatalf("recall wrong answer: %+v (%v)", hold, err)
 	}
@@ -160,10 +160,10 @@ func TestRecallDoesNotDuplicateOrdinaryCard(t *testing.T) {
 		t.Fatalf("ordinary card duplicated in recall queue: %+v", state)
 	}
 	card := state.Current
-	if pass, err := s.recordVote(day, card.Key, card.Reviews, card.Order, true, false, true); err != nil || pass.Due != 0 {
+	if pass, err := s.recordVote(day, card.Key, card.Reviews, card.Order, true, false, finishDay); err != nil || pass.Due != 0 {
 		t.Fatalf("ordinary answer did not satisfy recall: %+v (%v)", pass, err)
 	}
-	if _, err := s.recordVote(day, card.Key, card.Reviews, card.Order, true, false, true); !errors.Is(err, errStaleReview) {
+	if _, err := s.recordVote(day, card.Key, card.Reviews, card.Order, true, false, finishDay); !errors.Is(err, errStaleReview) {
 		t.Fatalf("replayed answer was not rejected: %v", err)
 	}
 }
@@ -278,7 +278,7 @@ func TestDirectPassPreservesOngoingRecall(t *testing.T) {
 	nextVote(t, s, day, false)
 	nextVote(t, s, day, true)
 	current := s.review(day).Current
-	got, err := s.recordVote(day, current.Key, current.Reviews, current.Order, true, false, true)
+	got, err := s.recordVote(day, current.Key, current.Reviews, current.Order, true, false, finishDay)
 	if err != nil || !got.DayPassed || got.TaskDone != 0 || !got.Current.Recall || got.Current.RecallCount != 1 || got.Due != 1 {
 		t.Fatalf("direct pass changed recall progress: %+v / %+v (%v)", got, got.Current, err)
 	}

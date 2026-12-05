@@ -53,6 +53,7 @@ func openStore(file string) (*store, error) {
 			return nil, fmt.Errorf("无法升级累计记忆记录：%w", err)
 		}
 	}
+	choiceKeys, firstChoiceEvent, choicesChanged := upgradeStudyChoices(&s.db)
 	keys, err := updateSavedExamples(s.db.Words)
 	if err != nil {
 		return nil, fmt.Errorf("无法读取内置例句：%w", err)
@@ -61,10 +62,10 @@ func openStore(file string) (*store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("无法整理旧版记忆联想：%w", err)
 	}
-	keys = append(keys, memoryKeys...)
-	if len(keys) > 0 {
-		if err := s.save(keys, len(s.db.Events)); err != nil {
-			return nil, fmt.Errorf("无法保存更新的词条资料：%w", err)
+	keys = append(append(keys, memoryKeys...), choiceKeys...)
+	if choicesChanged || len(keys) > 0 {
+		if err := s.save(keys, firstChoiceEvent); err != nil {
+			return nil, fmt.Errorf("无法保存更新的词条和学习设置：%w", err)
 		}
 	}
 	ok = true
@@ -267,6 +268,7 @@ func (s *store) replaceLocked(incoming database, backupName string, backup []byt
 	if !incoming.CumulativePasses {
 		upgradePassCounts(&incoming)
 	}
+	upgradeStudyChoices(&incoming)
 	if _, err := updateSavedExamples(incoming.Words); err != nil {
 		return err
 	}
@@ -291,6 +293,44 @@ func (s *store) replaceLocked(incoming database, backupName string, backup []byt
 	s.display = reviewDisplay{}
 	s.presented = presentedCard{}
 	return nil
+}
+
+func upgradeStudyChoices(db *database) (keys []string, firstEvent int, changed bool) {
+	firstEvent = len(db.Events)
+	changed = db.Settings.FirstTryMastery || db.Settings.RelearnOnce
+	if db.Settings.RelearnOnce {
+		db.Settings.RelearnDefaultOnce = true
+		manual := make(map[uint64]bool)
+		for i := range db.Events {
+			item := &db.Events[i]
+			if item.Undone {
+				continue
+			}
+			switch item.Kind {
+			case "reset":
+				manual[item.Card] = true
+			case "add", "reimport":
+				delete(manual, item.Card)
+			case "yes", "no":
+				// Undo can bring an old card back to the start of this cycle.
+				if before := item.Before; manual[item.Card] && !item.Legacy && before != nil &&
+					!before.Mastered && before.DailyDay == "" {
+					snapshot := *before
+					snapshot.RelearnPending = true
+					item.Before = &snapshot
+					firstEvent = min(firstEvent, i)
+				}
+			}
+		}
+		for key, card := range db.Words {
+			if manual[card.ID] && !card.Mastered && card.DailyDay == "" {
+				card.RelearnPending = true
+				keys = append(keys, key)
+			}
+		}
+	}
+	db.Settings.FirstTryMastery, db.Settings.RelearnOnce = false, false
+	return keys, firstEvent, changed
 }
 
 func atomicWrite(file string, data []byte) error {

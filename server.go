@@ -530,20 +530,27 @@ func (a *application) handler() http.Handler {
 			Remembered bool   `json:"remembered"`
 			Stay       bool   `json:"stay"`
 			PassToday  bool   `json:"passToday"`
+			MasterWord bool   `json:"masterWord"`
 		}
 		if !requestJSON(w, r, 4096, &req) {
 			return
 		}
-		if req.PassToday && (!req.Remembered || req.Stay) {
-			problem(w, 400, "直接完成今日记忆时，请提交「记住了」。")
+		if (req.PassToday && req.MasterWord) || ((req.PassToday || req.MasterWord) && (!req.Remembered || req.Stay)) {
+			problem(w, 400, "请选择完成当天或标为已掌握中的一项。")
 			return
+		}
+		purpose := countAnswer
+		if req.PassToday {
+			purpose = finishDay
+		} else if req.MasterWord {
+			purpose = masterWord
 		}
 		day := a.reviewDay()
 		if req.Date != day {
 			problem(w, 409, errStaleReview.Error())
 			return
 		}
-		data, err := a.store.recordVote(day, req.Key, req.Reviews, req.Order, req.Remembered, req.Stay, req.PassToday)
+		data, err := a.store.recordVote(day, req.Key, req.Reviews, req.Order, req.Remembered, req.Stay, purpose)
 		if errors.Is(err, errStaleReview) {
 			problem(w, 409, err.Error())
 		} else if err != nil {
@@ -674,7 +681,10 @@ func (a *application) handler() http.Handler {
 		respond(w, 200, data)
 	})
 	mux.HandleFunc("POST /api/batch/{action}", func(w http.ResponseWriter, r *http.Request) {
-		var req selection
+		var req struct {
+			selection
+			FirstDay relearnFirstDay `json:"firstDay"`
+		}
 		if !requestJSON(w, r, 2<<20, &req) {
 			return
 		}
@@ -685,7 +695,12 @@ func (a *application) handler() http.Handler {
 			problem(w, 400, "未知的词库操作。")
 			return
 		}
-		count, err := a.store.batch(a.currentStudyDay(), req, action)
+		if req.FirstDay != "" && (action != "reset" ||
+			(req.FirstDay != relearnFollowPlan && req.FirstDay != relearnOneAnswer)) {
+			problem(w, 400, "请为本次重新学习选择有效的首日要求。")
+			return
+		}
+		count, err := a.store.batch(a.currentStudyDay(), req.selection, action, req.FirstDay)
 		if err != nil {
 			saveError(w, err)
 			return

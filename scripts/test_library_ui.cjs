@@ -103,7 +103,7 @@ async function run(browser, viewport, android) {
       assert.equal(response.status(), 200, await response.text());
       return response.json();
     };
-    await post("/api/settings", {goal: 1, dailyGoal: 1, limit: 2, showIPA: true, online: false, rollover: "00:00"});
+    await post("/api/settings", {goal: 4, dailyGoal: 3, limit: 2, showIPA: true, online: false, rollover: "00:00"});
     const payload = {text: "crucial, subtle", format: "words"};
     const preview = await post("/api/import-preview", payload);
     await post("/api/import", {...payload, token: preview.token});
@@ -204,41 +204,60 @@ async function run(browser, viewport, android) {
     await choose("batch-action", "重新学习");
     assert.equal(await css("#action-title").innerText(), "重新学习 · 74 个单词");
     assert.equal(await css("#action-words-list").textContent(), batchWords.slice(0, 74).reverse().join("、"));
+    assert.equal(await css("#reset-plan").isChecked(), true);
+    assert.equal(await css("#reset-plan-count").textContent(), "连对 3 次");
+    await css("#reset-once").check();
     const submitted = page.waitForRequest(request => request.url().endsWith("/api/batch/reset"));
     await css("#action-confirm").click();
-    assert.deepEqual((await submitted).postDataJSON().keys, batchWords.slice(0, 74).reverse());
+    assert.deepEqual((await submitted).postDataJSON(), {keys: batchWords.slice(0, 74).reverse(), firstDay: "once"});
     await css("#action-dialog").waitFor({state:"hidden"});
     assert.equal(await css("#word-list input[type=checkbox]:visible").count(), 0);
     const offset = await css(".shell").evaluate(shell => shell.scrollTop);
     assert.ok(offset > 0, "batch operations should keep the list position");
     await css('nav button[data-view="settings"]').click();
-    await css("#first-review-mode-control").waitFor({state:"visible"});
-    assert.equal(await css("#first-review-mode").inputValue(), "regular");
-    for (const [option, firstTryMastery, relearnOnce] of [
-      ["首答对即掌握", true, false],
-      ["手动重学首日一次", false, true],
-      ["两种捷径同时使用", true, true],
-    ]) {
-      const saved = page.waitForResponse(response => response.url().endsWith("/api/settings") && response.status() === 200);
-      await choose("first-review-mode", option);
-      const {settings} = await (await saved).json();
-      assert.equal(!!settings.firstTryMastery, firstTryMastery);
-      assert.equal(!!settings.relearnOnce, relearnOnce);
-    }
+    await css("#daily-goal").waitFor({state:"visible"});
+    assert.equal(await css("#first-review-mode").count(), 0);
+    const saved = page.waitForResponse(response => response.url().endsWith("/api/settings") && response.status() === 200);
+    await css("#daily-goal").fill("4");
+    await css("#daily-goal").press("Enter");
+    const {settings} = await (await saved).json();
+    assert.equal(settings.dailyGoal, 4);
+    assert.equal(settings.relearnDefaultOnce, true, "the daily plan should not change the next reset dialog");
     await css("#settings-learning-tab").press("ArrowRight");
     assert.equal(await css("#settings-display-tab").getAttribute("aria-selected"), "true");
     assert.equal(await css("#show-ipa").isVisible(), true);
     assert.equal(await css("#shortcut-settings").isVisible(), !android);
+    await page.getByText("词典与联网", {exact:true}).click();
+    assert.equal(await css("#online").isVisible(), true);
     await css("#settings-data-tab").click();
     assert.equal(await css("#transfer-export").isVisible(), true);
-    assert.equal(await css("#first-review-mode-control").isVisible(), false);
+    assert.equal(await css("#daily-goal").isVisible(), false);
     await css('nav button[data-view="library"]').click();
     await visible("共 124 个");
     assert.equal(await css("#word-list .word-row").count(), 124);
     assert.ok(Math.abs(await css(".shell").evaluate(shell => shell.scrollTop) - offset) < 2, "settings should restore the word list position");
     await css('nav button[data-view="settings"]').click();
     await css("#settings-learning-tab").click();
-    assert.equal(await css("#first-review-mode").inputValue(), "combined");
+    assert.equal(await css("#daily-goal").inputValue(), "4");
+    await css('nav button[data-view="review"]').click();
+    await css("#start-review").click();
+    const submitReview = async id => {
+      const result = page.waitForResponse(response => response.url().endsWith("/api/vote") && response.status() === 200);
+      await css(id).click();
+      const response = await result;
+      return {request: response.request().postDataJSON(), result: await response.json()};
+    };
+    const mastered = await submitReview("#master-word");
+    assert.equal(mastered.request.masterWord, true);
+    assert.equal(mastered.result.graduated, true);
+    await css("#reveal").click();
+    const correct = await submitReview("#pass");
+    assert.equal(correct.request.masterWord, false);
+    assert.equal(correct.result.graduated, false);
+    const today = await submitReview("#pass-today");
+    assert.equal(today.request.passToday, true);
+    assert.equal(today.result.dayPassed, true);
+    assert.equal(today.result.graduated, false);
     await css('nav button[data-view="add"]').click();
     // A failed write keeps the CSV and confirmation available. A committed
     // write closes the dialog even if either independent refresh fails.
@@ -292,7 +311,7 @@ async function run(browser, viewport, android) {
       }
     }
     assert.deepEqual(failures, []);
-    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, empty and stale searches, selection, first-review settings, and import recovery.`);
+    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, selection, per-batch relearning, study settings, mastery actions, and import recovery.`);
   } finally {
     await context?.close();
     app.kill();

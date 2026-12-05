@@ -21,7 +21,8 @@ import (
 
 const (
 	transferFormat                 = "wordreview.learning-state"
-	transferVersion                = 8
+	transferVersion                = 9
+	transferVersionWithRelearnDay  = 8
 	transferVersionWithAssociation = 7
 	transferVersionWithFirstTry    = 6
 	transferVersionWithoutFirstTry = 5
@@ -138,13 +139,28 @@ func (s *store) transferBytes(now time.Time) ([]byte, error) {
 			break
 		}
 	}
-	if payload.Database.Settings.RelearnOnce || slices.ContainsFunc(payload.Database.Events, func(item event) bool {
-		return item.Before != nil && item.Before.RelearnDay != ""
-	}) {
+	if payload.Database.Settings.RelearnOnce {
+		version = transferVersionWithRelearnDay
+	}
+	if payload.Database.Settings.RelearnDefaultOnce {
 		version = transferVersion
+	}
+	for _, item := range payload.Database.Events {
+		if item.Before == nil {
+			continue
+		}
+		if item.Before.RelearnDay != "" {
+			version = max(version, transferVersionWithRelearnDay)
+		}
+		if item.Before.RelearnPending {
+			version = transferVersion
+		}
 	}
 	for _, card := range payload.Database.Words {
 		if card.RelearnDay != "" {
+			version = max(version, transferVersionWithRelearnDay)
+		}
+		if card.RelearnPending {
 			version = transferVersion
 			break
 		}

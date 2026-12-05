@@ -40,7 +40,7 @@ func TestExamPersistsAndTransfersWithoutChangingReview(t *testing.T) {
 	day := source.db.studyDay(now)
 	importTest(t, source, day, "transport, crucial")
 	first := source.shuffleReview(day).Current
-	held, err := source.recordVote(day, first.Key, first.Reviews, first.Order, false, true, false)
+	held, err := source.recordVote(day, first.Key, first.Reviews, first.Order, false, true, countAnswer)
 	if err != nil {
 		t.Fatal(err)
 	}

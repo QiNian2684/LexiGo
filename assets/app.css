@@ -295,20 +295,14 @@ body:not(.platform-android) .swipe-cue { display: none; }
   min-height: 16rem;
   padding: clamp(2rem, 4.5vw, 3.85rem) clamp(1.1rem, 4.1vw, 3rem) 1.65rem;
 }
-.card-front:has(.pass-today:not([hidden])) { padding-block-start: max(clamp(2rem, 4.5vw, 3.85rem), 3.55rem); }
-.pass-today {
-  position: absolute;
-  inset-block-start: .55rem;
-  inset-inline-end: .65rem;
-  color: var(--accent);
+.card-front:has(.card-direct-actions:not([hidden])) { padding-block-start: max(clamp(2rem, 4.5vw, 3.85rem), 3.9rem); }
+.card-direct-actions {
+  position: absolute; inset: .55rem .65rem auto;
+  display: flex; justify-content: flex-end; gap: .28rem;
 }
-.pass-today::before {
-  content: "";
-  position: absolute;
-  inset: .26rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-small);
-  pointer-events: none;
+.card-direct-actions .quiet {
+  padding-inline: .5rem; color: var(--accent); font-size: .83rem;
+  white-space: nowrap;
 }
 .english-word {
   max-width: 100%;
@@ -660,6 +654,7 @@ td:first-child, th:first-child { min-width: 7.4rem; }
 .settings-fold summary::-webkit-details-marker { display: none; }
 .settings-fold summary .icon { color: var(--muted); }
 .settings-fold[open] summary .icon { transform: rotate(180deg); }
+.settings-note { margin: .15rem var(--settings-inset) .85rem; color: var(--muted); font-size: .8rem; }
 .setting-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   column-gap: .7rem; min-height: 3.3rem;
@@ -669,8 +664,6 @@ td:first-child, th:first-child { min-width: 7.4rem; }
 .setting-text label, .setting-text strong, .switch-row > span:first-child { display: block; font-size: .96rem; font-weight: 575; line-height: 1.4; }
 .setting-text p, .setting-help { display: block; font-weight: 400; color: var(--muted); font-size: .8rem; margin-top: .23rem; line-height: 1.45; }
 .setting-control { width: var(--settings-control-width); }
-.first-review-setting .setting-control { width: clamp(10rem, 36vw, 13rem); }
-.first-review-setting .setting-help { grid-column: 1 / -1; margin-block: .45rem 0; }
 .shortcut-key { min-width: 4.3rem; max-width: min(12rem, 45vw); padding-inline: .48rem; color: var(--accent); }
 .shortcut-key kbd { border: 0; padding: 0; font-size: .86rem; opacity: 1; }
 #reset-shortcuts { grid-column: 2; }
@@ -742,12 +735,6 @@ body:not(.platform-android) .time-control > input:focus + .picker-box > span { v
 .switch-row input:checked + span { background: var(--accent-fill); border-color: var(--accent-fill); }
 .switch-row input:checked + span::before { transform: translateX(1rem); background: var(--on-accent); }
 .data-actions { padding: 0 var(--settings-inset) .51rem; }
-.data-actions h3 {
-  font-size: .81rem; font-weight: 570; color: var(--muted);
-  padding: .6rem .38rem .3rem;
-  border-top: 1px solid var(--line);
-}
-.data-actions h3:not(:first-child) { margin-block-start: .35rem; }
 .settings-operation {
   display: grid; grid-template-columns: 1.18rem minmax(0, 1fr) .9rem; align-items: center; gap: .62rem;
   width: 100%; min-height: var(--control); padding: .42rem .4rem;
@@ -835,6 +822,18 @@ dialog::backdrop { background: var(--overlay); }
 .form-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .68rem; }
 .editor-actions { justify-content: space-between; }
 #action-dialog { width: 31.5rem; }
+.relearn-options {
+  display: grid; gap: .35rem; min-width: 0; margin: .9rem 0 .65rem;
+  padding: .44rem .65rem .58rem; border: 1px solid var(--line); border-radius: var(--radius-control);
+}
+.relearn-options legend { padding-inline: .35rem; font-size: .9rem; font-weight: 625; }
+.relearn-options label {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .55rem;
+  min-height: var(--control); padding-inline: .45rem; border-radius: var(--radius-small); cursor: pointer;
+}
+.relearn-options label:has(input:checked) { background: var(--accent-soft); }
+.relearn-options input { margin: 0; accent-color: var(--accent); }
+.relearn-options :is(p, small) { color: var(--muted); font-size: .8rem; }
 #history-dialog { width: 33rem; }
 #word-preview { width: 32rem; }
 #word-preview .dialog-form { grid-template-rows: auto minmax(0, 1fr); }

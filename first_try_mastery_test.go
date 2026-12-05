@@ -2,17 +2,22 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 )
 
-func enableFirstTryMastery(t *testing.T, s *store, day string) {
+func masterCurrentWord(t *testing.T, s *store, day string) voteResult {
 	t.Helper()
-	prefs := s.db.Settings
-	prefs.FirstTryMastery = true
-	if _, err := s.changeSettings(day, prefs); err != nil {
+	face := s.review(day).Current
+	if face == nil || !face.CanMaster {
+		t.Fatalf("this card should offer the explicit mastery action: %+v", face)
+	}
+	got, err := s.recordVote(day, face.Key, face.Reviews, face.Order, true, false, masterWord)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return got
 }
 
 func TestFirstTryMasteryForPreviouslyUnseenWord(t *testing.T) {
@@ -20,14 +25,10 @@ func TestFirstTryMasteryForPreviouslyUnseenWord(t *testing.T) {
 	const added, day = "2026-11-24", "2026-11-26"
 	importTest(t, s, added, "crucial")
 
-	if s.review(day).Settings.FirstTryMastery {
-		t.Fatal("new databases must default to the existing learning rules")
+	if face := s.review(day).Current; face == nil || !face.CanMaster || face.DailyTarget != defaultDailyGoal {
+		t.Fatalf("mastery should be an action, with the normal target on the card: %+v", face)
 	}
-	enableFirstTryMastery(t, s, day)
-	if face := s.review(day).Current; face == nil || face.FirstRule != firstSuccessMasters || face.DailyTarget != 1 {
-		t.Fatalf("the current card should show the available first-answer rule: %+v", face)
-	}
-	if got := nextVote(t, s, day, true); !got.Graduated || !got.DayPassed || !got.Credited ||
+	if got := masterCurrentWord(t, s, day); !got.Graduated || !got.DayPassed || !got.Credited ||
 		!got.TaskCompleted || got.DailyTarget != 1 || got.TaskDone != 1 || got.TaskTotal != 1 ||
 		got.Due != 0 || got.Mastered != 1 {
 		t.Fatalf("first correct answer did not finish the word and today's task: %+v", got)
@@ -51,14 +52,14 @@ func TestFirstMissStillRequiresTheNormalLearningCycle(t *testing.T) {
 	const first, second, third, fourth = "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28"
 	importTest(t, s, first, "crucial")
 	options := s.db.Settings
-	options.Goal, options.DailyGoal, options.FirstTryMastery = 3, 2, true
+	options.Goal, options.DailyGoal = 3, 2
 	if _, err := s.changeSettings(first, options); err != nil {
 		t.Fatal(err)
 	}
 	if got := nextVote(t, s, first, false); got.DayPassed || got.DailyTarget != 2 {
 		t.Fatalf("a miss must start the original daily target: %+v", got)
 	}
-	if face := s.review(first).Current; face == nil || face.FirstRule != "" || face.DailyTarget != 2 {
+	if face := s.review(first).Current; face == nil || face.CanMaster || face.DailyTarget != 2 {
 		t.Fatalf("a first miss should remove the shortcut from the current card: %+v", face)
 	}
 	if got := passWord(t, s, first, 2); got.Graduated || got.Mastered != 0 {
@@ -83,8 +84,7 @@ func TestFirstTryMasteryFollowsCurrentCycleAfterReset(t *testing.T) {
 			s, _ := newTestStore(t)
 			importTest(t, s, day, "crucial, apple")
 			s.db.Words["crucial"].PersonalNote = "Keep this note"
-			enableFirstTryMastery(t, s, day)
-			nextVote(t, s, day, true)
+			masterCurrentWord(t, s, day)
 			nextVote(t, s, day, false)
 			nextVote(t, s, day, true) // Merely a retest for apple.
 			apply := selection{Keys: []string{"crucial"}}
@@ -95,7 +95,7 @@ func TestFirstTryMasteryFollowsCurrentCycleAfterReset(t *testing.T) {
 				importTest(t, s, day, "crucial, apple")
 			}
 			if method != "reimport" {
-				count, err := s.batch(day, apply, "reset")
+				count, err := s.batch(day, apply, "reset", "")
 				want := 2
 				if method == "single" {
 					want = 1
@@ -106,14 +106,15 @@ func TestFirstTryMasteryFollowsCurrentCycleAfterReset(t *testing.T) {
 			}
 			// The active ordinary retry may come before the freshly reset word.
 			for rounds := 0; rounds < 8 && s.review(day).Current != nil; rounds++ {
-				key := s.review(day).Current.Key
-				vote := nextVote(t, s, day, true)
+				face := s.review(day).Current
+				key := face.Key
 				card := s.db.Words[key]
 				if key == "crucial" || method != "single" {
+					vote := masterCurrentWord(t, s, day)
 					if !vote.Graduated || card.Streak != 1 || !card.Mastered {
 						t.Fatalf("reset %s did not give %s a fresh cycle: %+v, %+v", method, key, vote, card.progress)
 					}
-				} else if vote.Graduated {
+				} else if vote := nextVote(t, s, day, true); face.CanMaster || vote.Graduated {
 					t.Fatalf("single reset also changed apple's existing cycle: %+v", vote)
 				}
 			}
@@ -134,39 +135,28 @@ func TestFirstTryMasteryFollowsCurrentCycleAfterReset(t *testing.T) {
 	}
 }
 
-func TestFirstTryMasterySwitchAndDirectDailyPass(t *testing.T) {
+func TestCorrectAnswerAndDailyCompletionAreIndependentOfMastery(t *testing.T) {
 	s, _ := newTestStore(t)
-	const day, nextDay = "2026-11-25", "2026-11-26"
+	const day = "2026-11-25"
 	importTest(t, s, day, "crucial, apple, pear")
 	first := s.review(day).Current.Key
 	if got := nextVote(t, s, day, true); got.DayPassed || got.Graduated || got.DailyCount != 1 {
-		t.Fatalf("default must retain the existing first answer behavior: %+v", got)
+		t.Fatalf("a regular correct answer should advance one step: %+v", got)
 	}
-	enableFirstTryMastery(t, s, day)
 	present := s.review(day).Current
-	got, err := s.recordVote(day, present.Key, present.Reviews, present.Order, true, false, true)
+	got, err := s.recordVote(day, present.Key, present.Reviews, present.Order, true, false, finishDay)
 	if err != nil || !got.DayPassed || got.Graduated {
-		t.Fatalf("the direct daily pass remains separate from first-try mastery: %+v (%v)", got, err)
+		t.Fatalf("completing the day should not skip the learning cycle: %+v (%v)", got, err)
 	}
-	if quick := nextVote(t, s, day, true); !quick.Graduated {
-		t.Fatalf("enabling the option did not affect an unanswered word: %+v", quick)
+	if got := masterCurrentWord(t, s, day); !got.Graduated {
+		t.Fatalf("explicit mastery should graduate the selected word: %+v", got)
 	}
-	if current := s.review(day).Current; current.Key != first || current.DailyCount != 1 {
-		t.Fatalf("enabling the option changed a learning cycle already started: %+v", current)
+	current := s.review(day).Current
+	if current.Key != first || current.DailyCount != 1 || current.CanMaster {
+		t.Fatalf("the other learning cycle should still be in progress: %+v", current)
 	}
-	for range 2 {
-		if got := nextVote(t, s, day, true); got.Graduated {
-			t.Fatalf("a later answer jumped to mastery: %+v", got)
-		}
-	}
-	options := s.db.Settings
-	options.FirstTryMastery = false
-	if got, err := s.changeSettings(nextDay, options); err != nil || got.Mastered != 1 {
-		t.Fatalf("disabling the option revoked mastery: %+v (%v)", got, err)
-	}
-	importTest(t, s, nextDay, "banana")
-	if got := nextVote(t, s, nextDay, true); got.DayPassed || got.Graduated || got.DailyCount != 1 {
-		t.Fatalf("disabled option should keep the normal target for a newly added word: %+v", got)
+	if _, err := s.recordVote(day, current.Key, current.Reviews, current.Order, true, false, masterWord); !errors.Is(err, errStaleReview) {
+		t.Fatalf("a late mastery action should be rejected: %v", err)
 	}
 }
 
@@ -188,17 +178,16 @@ func TestFirstTryMasteryUndoRestartAndTransfer(t *testing.T) {
 		t.Fatalf("reading an older transfer changed the default: %v", err)
 	}
 
-	enableFirstTryMastery(t, s, day)
 	before := s.db.Words["crucial"].progress
 	current := s.review(day).Current
-	held, err := s.recordVote(day, current.Key, current.Reviews, current.Order, false, true, false)
+	held, err := s.recordVote(day, current.Key, current.Reviews, current.Order, false, true, countAnswer)
 	if err != nil || !held.Waiting {
 		t.Fatalf("wrong answer should keep the card for feedback: %+v (%v)", held, err)
 	}
 	if back, err := s.undo(day); err != nil || back.Waiting || s.db.Words["crucial"].progress != before {
 		t.Fatalf("undo of the first miss failed: %+v (%v)", back, err)
 	}
-	if got := nextVote(t, s, day, true); !got.Graduated || !got.TaskCompleted {
+	if got := masterCurrentWord(t, s, day); !got.Graduated || !got.TaskCompleted {
 		t.Fatalf("undo of the first miss did not restore eligibility: %+v", got)
 	}
 
@@ -208,7 +197,7 @@ func TestFirstTryMasteryUndoRestartAndTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.io.Close()
-	if state := reopened.review(day); !state.Settings.FirstTryMastery || state.Mastered != 1 || state.TaskDone != 1 {
+	if state := reopened.review(day); state.Settings.FirstTryMastery || state.Mastered != 1 || state.TaskDone != 1 {
 		t.Fatalf("restarting lost the setting or mastery: %+v", state)
 	}
 	file, err := reopened.transferBytes(now)
@@ -226,14 +215,14 @@ func TestFirstTryMasteryUndoRestartAndTransfer(t *testing.T) {
 	if err := copy.restore(snapshot.Database); err != nil {
 		t.Fatal(err)
 	}
-	if state := copy.review(day); !state.Settings.FirstTryMastery || state.Mastered != 1 || state.TaskDone != 1 {
+	if state := copy.review(day); state.Settings.FirstTryMastery || state.Mastered != 1 || state.TaskDone != 1 {
 		t.Fatalf("transfer lost the setting or mastery: %+v", state)
 	}
 	if back, err := copy.undo(day); err != nil || back.TaskDone != 0 || back.TaskTotal != 1 || back.Mastered != 0 ||
 		copy.db.Words["crucial"].progress != before {
 		t.Fatalf("undo of transferred mastery failed to restore the original task: %+v (%v)", back, err)
 	}
-	if got := nextVote(t, copy, day, true); !got.Graduated || !got.TaskCompleted {
+	if got := masterCurrentWord(t, copy, day); !got.Graduated || !got.TaskCompleted {
 		t.Fatalf("undo of mastery did not restore eligibility: %+v", got)
 	}
 }
@@ -243,14 +232,14 @@ func TestFirstTryMasteryLeavesIndependentRecallWorkIntact(t *testing.T) {
 	const earlier, day = "2026-11-24", "2026-11-25"
 	words := importTest(t, s, earlier, "orange, apple")
 	options := s.db.Settings
-	options.FirstTryMastery, options.Limit = true, 1
+	options.Limit = 1
 	if _, err := s.changeSettings(day, options); err != nil {
 		t.Fatal(err)
 	}
 	card := s.db.Words[words.Keys[1]]
 	s.db.RecallBatch = &recallBatch{Day: day, Cards: []uint64{card.ID}, Rolling: true, Retest: true}
 	s.display = reviewDisplay{day: day, ranks: map[uint64]int{card.ID: 1}}
-	if face := s.review(day).Current; face.Key != card.Key || !face.Recall {
+	if face := s.review(day).Current; face.Key != card.Key || !face.Recall || face.CanMaster {
 		t.Fatalf("fixture must first show an independent recall: %+v", face)
 	}
 	nextVote(t, s, day, false)
@@ -265,10 +254,10 @@ func TestFirstTryMasteryLeavesIndependentRecallWorkIntact(t *testing.T) {
 	if first.Key != card.Key || first.Recall || !first.RecallRetesting {
 		t.Fatalf("expected a shared first ordinary answer and recall retest: %+v", first)
 	}
-	if got := nextVote(t, s, day, true); !got.Graduated || got.RecallDue != 1 || got.TaskDone != 0 || got.TaskTotal != 2 {
+	if got := masterCurrentWord(t, s, day); !got.Graduated || got.RecallDue != 1 || got.TaskDone != 0 || got.TaskTotal != 2 {
 		t.Fatalf("ordinary mastery should still leave the recall requirements pending: %+v", got)
 	}
-	if got := nextVote(t, s, day, true); !got.Graduated || got.RecallDue != 1 || got.TaskDone != 1 {
+	if got := masterCurrentWord(t, s, day); !got.Graduated || got.RecallDue != 1 || got.TaskDone != 1 {
 		t.Fatalf("other ordinary work should complete before recall repeats: %+v", got)
 	}
 	nextVote(t, s, day, true)

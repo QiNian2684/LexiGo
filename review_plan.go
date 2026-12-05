@@ -26,18 +26,19 @@ type reviewState struct {
 }
 
 type cardFace struct {
-	Key             string          `json:"key"`
-	Word            string          `json:"word"`
-	Streak          int             `json:"streak"`
-	DailyCount      int             `json:"dailyCount"`
-	DailyTarget     int             `json:"dailyTarget"`
-	FirstRule       firstReviewRule `json:"firstRule,omitempty"`
-	Reviews         int             `json:"reviews"`
-	Order           uint64          `json:"order"`
-	Recall          bool            `json:"recall,omitempty"`
-	RecallPending   bool            `json:"recallPending,omitempty"`
-	RecallRetesting bool            `json:"recallRetesting,omitempty"`
-	RecallCount     int             `json:"recallCount,omitempty"`
+	Key             string `json:"key"`
+	Word            string `json:"word"`
+	Streak          int    `json:"streak"`
+	DailyCount      int    `json:"dailyCount"`
+	DailyTarget     int    `json:"dailyTarget"`
+	CanMaster       bool   `json:"canMaster,omitempty"`
+	Relearning      bool   `json:"relearning,omitempty"`
+	Reviews         int    `json:"reviews"`
+	Order           uint64 `json:"order"`
+	Recall          bool   `json:"recall,omitempty"`
+	RecallPending   bool   `json:"recallPending,omitempty"`
+	RecallRetesting bool   `json:"recallRetesting,omitempty"`
+	RecallCount     int    `json:"recallCount,omitempty"`
 }
 
 const (
@@ -497,15 +498,16 @@ func (s *store) reviewState(plan reviewPlan) reviewState {
 	}
 	if next != nil {
 		daily := next.dailyState(state.Date, state.Settings.DailyGoal)
-		var first firstReviewRule
+		relearning := false
 		if !recall {
-			rule := s.ordinaryDayRule(state.Date, next, false)
-			daily, first = rule.dailyReview, rule.first
+			rule := next.ordinaryDayRule(state.Date, state.Settings.DailyGoal)
+			daily, relearning = rule.dailyReview, rule.relearning
 		}
 		check, selected := plan.session.recallProgress[next.ID]
 		state.Current = &cardFace{
 			Key: next.Key, Word: next.Word, Streak: next.Streak, Recall: recall,
-			DailyCount: daily.count, DailyTarget: daily.target, FirstRule: first, Reviews: next.Reviews, Order: next.Order,
+			DailyCount: daily.count, DailyTarget: daily.target, Reviews: next.Reviews, Order: next.Order,
+			CanMaster: !recall && !state.Waiting && next.DailyDay == "", Relearning: relearning,
 			RecallPending: selected && !check.done, RecallRetesting: check.retesting && !check.done, RecallCount: check.count,
 		}
 	}

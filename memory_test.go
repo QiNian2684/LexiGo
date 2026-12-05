@@ -115,7 +115,7 @@ func TestMasteryUsesFirstAnswersFromCompletedDaysSinceReset(t *testing.T) {
 	if result := passWord(t, s, first, 2); !result.Graduated {
 		t.Fatalf("expected mastery in the first learning cycle: %+v", result)
 	}
-	if _, err := s.batch(unfinished, selection{Keys: []string{"apple"}}, "reset"); err != nil {
+	if _, err := s.batch(unfinished, selection{Keys: []string{"apple"}}, "reset", ""); err != nil {
 		t.Fatal(err)
 	}
 	nextVote(t, s, unfinished, true)
@@ -186,7 +186,7 @@ func TestLaterDayFallbackUsesConfiguredTargetAndUndoRestoresFirstAnswer(t *testi
 	if current.DailyTarget != 1 {
 		t.Fatalf("expected one correct first answer after a pass: %+v", current)
 	}
-	hold, err := s.recordVote(review, current.Key, current.Reviews, current.Order, false, true, false)
+	hold, err := s.recordVote(review, current.Key, current.Reviews, current.Order, false, true, countAnswer)
 	if err != nil || !hold.Waiting || hold.DailyTarget != 4 || hold.Current.DailyCount != 0 {
 		t.Fatalf("held first miss did not switch to the configured goal: %+v (%v)", hold, err)
 	}
@@ -268,7 +268,7 @@ func TestThresholdChangeAndManualReset(t *testing.T) {
 	if r := nextVote(t, s, day, true); r.DailyTarget != 2 || !r.DayPassed || !r.Credited {
 		t.Fatalf("daily pass missing: %+v", r)
 	}
-	if _, err := s.batch(day, selection{Keys: []string{"crucial"}}, "reset"); err != nil {
+	if _, err := s.batch(day, selection{Keys: []string{"crucial"}}, "reset", ""); err != nil {
 		t.Fatal(err)
 	}
 	if p := s.db.Words["crucial"]; p.Streak != 0 || p.DailyCount != 0 || p.LastPass != "" || p.Mastered {

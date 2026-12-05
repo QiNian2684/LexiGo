@@ -11,14 +11,14 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 	const resetDay, firstDay, secondDay = "2026-12-01", "2026-12-03", "2026-12-04"
 	importTest(t, s, resetDay, "crucial")
 	options := s.db.Settings
-	options.FirstTryMastery, options.RelearnOnce, options.Online = true, true, false
+	options.Online = false
 	if _, err := s.changeSettings(resetDay, options); err != nil {
 		t.Fatal(err)
 	}
-	if count, err := s.batch(resetDay, selection{All: true}, "reset"); err != nil || count != 1 {
+	if count, err := s.batch(resetDay, selection{All: true}, "reset", relearnOneAnswer); err != nil || count != 1 {
 		t.Fatalf("batch relearn: %d, %v", count, err)
 	}
-	if face := s.review(firstDay).Current; face == nil || face.DailyTarget != 1 || face.FirstRule != relearnOneSuccess {
+	if face := s.review(firstDay).Current; face == nil || face.DailyTarget != 1 || !face.Relearning {
 		t.Fatalf("the first actual review day needs one correct answer: %+v", face)
 	}
 	if result := nextVote(t, s, firstDay, false); result.DailyTarget != 1 || result.DayPassed {
@@ -32,7 +32,7 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.io.Close()
-	options.RelearnOnce, options.DailyGoal = false, 4
+	options.DailyGoal = 4
 	if _, err := reopened.changeSettings(firstDay, options); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 		t.Fatalf("the first day should finish without shortcut mastery: %+v", got)
 	}
 	if state, err := copy.undo(firstDay); err != nil || state.Current == nil || state.Current.DailyTarget != 1 ||
-		state.Current.FirstRule != relearnOneSuccess || state.TaskDone != 0 {
+		!state.Current.Relearning || state.TaskDone != 0 {
 		t.Fatalf("undo must restore the active first-day target: %+v, %v", state, err)
 	}
 	nextVote(t, copy, firstDay, true)
@@ -67,18 +67,18 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 }
 
 func TestRelearnOnceDoesNotChangeOtherLearningCycles(t *testing.T) {
-	for _, name := range []string{"new", "reimport", "disabled"} {
+	for _, name := range []string{"new", "reimport", "follow plan"} {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newTestStore(t)
 			const day = "2026-12-04"
-			options := s.db.Settings
-			options.RelearnOnce = name != "disabled"
-			if _, err := s.changeSettings(day, options); err != nil {
-				t.Fatal(err)
-			}
+			s.db.Settings.RelearnDefaultOnce = true
 			importTest(t, s, day, "crucial")
 			if name != "new" {
-				if _, err := s.batch(day, selection{Keys: []string{"crucial"}}, "reset"); err != nil {
+				firstDay := relearnFollowPlan
+				if name == "reimport" {
+					firstDay = relearnOneAnswer
+				}
+				if _, err := s.batch(day, selection{Keys: []string{"crucial"}}, "reset", firstDay); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -95,22 +95,99 @@ func TestRelearnOnceDoesNotChangeOtherLearningCycles(t *testing.T) {
 	}
 }
 
-func TestRelearnOnceTakesPrecedenceOverFirstTryMastery(t *testing.T) {
+func TestRelearnAndMasteryAreIndependentActions(t *testing.T) {
 	s, _ := newTestStore(t)
 	const day = "2026-12-04"
 	importTest(t, s, day, "crucial")
-	options := s.db.Settings
-	options.FirstTryMastery, options.RelearnOnce = true, true
-	if _, err := s.changeSettings(day, options); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.batch(day, selection{Keys: []string{"crucial"}}, "reset"); err != nil {
+	if _, err := s.batch(day, selection{Keys: []string{"crucial"}}, "reset", relearnOneAnswer); err != nil {
 		t.Fatal(err)
 	}
 	if got := nextVote(t, s, day, true); !got.DayPassed || !got.Credited || got.Graduated {
 		t.Fatalf("a correct first answer after manual reset should finish today's work only: %+v", got)
 	}
-	if state, err := s.undo(day); err != nil || state.Current == nil || state.Current.DailyTarget != 1 {
+	if state, err := s.undo(day); err != nil || state.Current == nil || state.Current.DailyTarget != 1 || !state.Current.CanMaster {
 		t.Fatalf("undo must restore first-review eligibility: %+v, %v", state, err)
 	}
+	if got := masterCurrentWord(t, s, day); !got.Graduated || !got.TaskCompleted {
+		t.Fatalf("explicit mastery should still work for a word being relearned: %+v", got)
+	}
+}
+
+func TestRelearnChoiceIsScopedToSelectedWords(t *testing.T) {
+	s, _ := newTestStore(t)
+	const day = "2026-12-04"
+	importTest(t, s, day, "crucial, subtle, apple")
+	for _, group := range []struct {
+		key      string
+		firstDay relearnFirstDay
+	}{{"crucial", relearnOneAnswer}, {"subtle", relearnFollowPlan}} {
+		if count, err := s.batch(day, selection{Keys: []string{group.key}}, "reset", group.firstDay); err != nil || count != 1 {
+			t.Fatalf("reset %s: %d, %v", group.key, count, err)
+		}
+	}
+	file, err := s.transferBytes(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := parseTransfer(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, _ := newTestStore(t)
+	if err := copy.restore(snapshot.Database); err != nil {
+		t.Fatal(err)
+	}
+	if copy.db.Settings.RelearnDefaultOnce {
+		t.Fatal("the next dialog should default to the most recent choice")
+	}
+	for _, key := range []string{"crucial", "subtle", "apple"} {
+		if got := copy.db.Words[key].RelearnPending; got != (key == "crucial") {
+			t.Fatalf("the other batch or transfer altered the choice for %s: %v", key, got)
+		}
+	}
+}
+
+func TestLegacySettingsMigrationPreservesQueuedRelearning(t *testing.T) {
+	s, path := newTestStore(t)
+	const day = "2026-12-04"
+	importTest(t, s, day, "crucial, subtle")
+	if _, err := s.batch(day, selection{Keys: []string{"crucial"}}, "reset", relearnFollowPlan); err != nil {
+		t.Fatal(err)
+	}
+	s.db.Settings.FirstTryMastery, s.db.Settings.RelearnOnce = true, true
+	if err := s.save(nil, len(s.db.Events)); err != nil {
+		t.Fatal(err)
+	}
+	oldFile, err := s.transferBytes(time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.io.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(upgraded *store) {
+		t.Helper()
+		prefs := upgraded.db.Settings
+		if prefs.FirstTryMastery || prefs.RelearnOnce || !prefs.RelearnDefaultOnce {
+			t.Fatalf("wrong migrated settings: %+v", prefs)
+		}
+		if !upgraded.db.Words["crucial"].RelearnPending || upgraded.db.Words["subtle"].RelearnPending {
+			t.Fatal("migration must apply the previous relearn choice only to reset words")
+		}
+	}
+	reopened, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.io.Close()
+	check(reopened)
+	snapshot, err := parseTransfer(oldFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := newTestStore(t)
+	if err := restored.restore(snapshot.Database); err != nil {
+		t.Fatal(err)
+	}
+	check(restored)
 }

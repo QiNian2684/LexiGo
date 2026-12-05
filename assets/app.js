@@ -34,12 +34,6 @@ const navigationIndicator = navigation.querySelector(".nav-indicator");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const views = ["review", "add", "library", "stats", "settings"];
 const settingsTabs = all("#settings-tabs [role='tab']");
-const firstReviewModes = {
-  regular: {firstTryMastery: false, relearnOnce: false, help: "每个词按当天和长期掌握的规则学习。"},
-  mastery: {firstTryMastery: true, relearnOnce: false, help: "这一轮首次作答正确即长期掌握，首答错则按普通规则。适用于新词、重新导入和手动重学的词。"},
-  relearn: {firstTryMastery: false, relearnOnce: true, help: "从词库手动重学的词，第一次复习当天答对一次即可完成当天，后续继续累计天数。"},
-  combined: {firstTryMastery: true, relearnOnce: true, help: "新词和重新导入的词，首答正确即长期掌握。手动重学首日答对一次即可完成当天，掌握仍按累计天数判定。"},
-};
 const editFields = ["word", "meaning", "pos", "ipa", "ipaUK", "ipaUS", "examples",
   "exampleTranslation", "etymology", "collocations", "note", "personalNote"];
 const dayFormat = new Intl.DateTimeFormat("zh-CN", {
@@ -186,7 +180,8 @@ function renderReview() {
   renderReviewKeys();
   voteActions.classList.toggle("awaiting-next", !!waiting);
   updateReviewControls();
-  el("pass-today").hidden = !studying || !!practice || !next.current || !!next.current.recall;
+  el("card-direct-actions").hidden = !studying || !!practice || !next.current || !!next.current.recall;
+  el("master-word").hidden = !next.current?.canMaster;
   const current = practice || (studying && next.current);
   flashcard.hidden = !current;
   el("review-start").hidden = !!practice || !!studying || !next.current;
@@ -202,15 +197,13 @@ function renderReview() {
     el("word").textContent = current.word;
     el("word").classList.toggle("long-word", current.word.length > 18);
     el("streak").hidden = !!practice;
-    const regularProgress = current.firstRule === "mastery" ? "首答正确即掌握"
-      : current.firstRule === "relearn-once" ? "重学首日 · 答对一次完成当天"
+    const regularProgress = current.relearning ? "重学首日 · 答对 1 次完成当天"
       : `今日连对 ${current.dailyCount} / ${current.dailyTarget}`;
     const recallProgress = current.recallRetesting
       ? `易错词回顾 · 今日连对 ${current.recallCount || 0} / 3`
       : "易错词回顾 · 答对即通过";
     el("streak").textContent = practice ? "" : (current.recallPending || current.recall)
       ? (current.recall ? recallProgress : `${recallProgress} · ${regularProgress}`)
-      : current.firstRule === "mastery" ? regularProgress
       : regularProgress + " · " + masteryProgress(current.streak, next.settings.goal);
     updateVoice();
   }
@@ -233,6 +226,7 @@ function updateReviewControls() {
     el("forgot").disabled = blocked || concealed;
   }
   el("pass-today").disabled = blocked || !!waiting;
+  el("master-word").disabled = blocked || !!waiting;
   syncRevealGesture();
 }
 
@@ -649,9 +643,8 @@ function noteInput(event) {
   if (noteDirty() && !event?.isComposing) noteTimer = setTimeout(() => flushNote().catch(showError), 600);
 }
 
-async function vote(remembered, {beforeSwap, passToday = false} = {}) {
-  if (!studying || practice || !state?.current || busy || (swiping && !beforeSwap) || state.waitingForNext ||
-      (passToday ? state.current.recall : !answerExpanded())) return;
+async function vote(remembered, {beforeSwap, purpose} = {}) {
+  if (practice || busy || (swiping && !beforeSwap) || state?.waitingForNext || !canAdvanceReview(purpose)) return;
   busy = true;
   updateReviewControls();
   showError();
@@ -660,7 +653,8 @@ async function vote(remembered, {beforeSwap, passToday = false} = {}) {
     await flushNote();
     const {current, date} = state;
     const result = await api("/api/vote", {
-      key: current.key, reviews: current.reviews, order: current.order, date, remembered, stay: !remembered, passToday,
+      key: current.key, reviews: current.reviews, order: current.order, date, remembered, stay: !remembered,
+      passToday: purpose === "day", masterWord: purpose === "master",
     });
     if (beforeSwap) await beforeSwap;
     applyState(result, remembered);
@@ -724,8 +718,11 @@ async function undo(beforeSwap, result) {
   else if (revealAfterUndo && !answerExpanded()) await toggleReveal(revealOptions);
 }
 
-function canAdvanceReview() {
-  return studying && state?.current && answerExpanded();
+function canAdvanceReview(purpose) {
+  if (!studying || !state?.current) return false;
+  if (purpose === "master") return !state.waitingForNext && state.current.canMaster;
+  if (purpose === "day") return !state.waitingForNext && !state.current.recall;
+  return answerExpanded();
 }
 
 function sameReview({card, date, waiting}) {
@@ -790,11 +787,9 @@ function retargetReviewResize(resize, from, target, timing) {
   return motion;
 }
 
-async function slideReview({offset = 0, reversing = false, passToday = false, undoResult} = {}) {
+async function slideReview({offset = 0, reversing = false, purpose, undoResult} = {}) {
   if (view !== "review" || !state || practice || busy || swiping ||
-      (reversing ? !state.canUndo : passToday
-        ? !studying || !state.current || state.current.recall || state.waitingForNext
-        : !canAdvanceReview())) return;
+      (reversing ? !state.canUndo : !canAdvanceReview(purpose))) return;
   const {current: card, date, waitingForNext} = state;
   const waiting = Boolean(waitingForNext);
   const direction = reversing ? 1 : -1;
@@ -836,7 +831,7 @@ async function slideReview({offset = 0, reversing = false, passToday = false, un
     const beforeSwap = outgoing?.finished.catch(() => {}) || Promise.resolve();
     if (reversing) await undo(beforeSwap, undoResult);
     else if (waiting) await nextCard(beforeSwap);
-    else completed = await vote(true, {beforeSwap, passToday});
+    else completed = await vote(true, {beforeSwap, purpose});
 
     const changed = !sameReview({card, date, waiting});
     const barVisible = wantsVoteBar();
@@ -1518,7 +1513,7 @@ function runSearch() {
   }, 130);
 }
 
-function ask(title, text, label, perform, danger = false, words = []) {
+function ask(title, text, label, perform, danger = false, words = [], relearn) {
   confirmation = perform;
   el("action-title").textContent = title;
   el("action-text").textContent = text;
@@ -1530,6 +1525,12 @@ function ask(title, text, label, perform, danger = false, words = []) {
   const examples = words.slice(0, 4).join("、");
   el("action-words-summary").textContent = words.length > 4 ? `${examples}等 ${words.length} 个词` : examples;
   el("action-words-list").textContent = words.join("、");
+  el("reset-first-day").hidden = !relearn;
+  el("reset-plan").disabled = el("reset-once").disabled = !relearn;
+  if (relearn) {
+    el(relearn.relearnDefaultOnce ? "reset-once" : "reset-plan").checked = true;
+    el("reset-plan-count").textContent = `连对 ${relearn.dailyGoal} 次`;
+  }
   message("action-status");
   el("action-dialog").showModal();
 }
@@ -1545,28 +1546,31 @@ async function confirmAction(event) {
   finally { confirm.disabled = false; }
 }
 
-function batchAction(action, items, words) {
+async function batchAction(action, items, words) {
   const actions = {
     remove: ["移入回收站", "词条、备注和学习历史会一并移入回收站，可以恢复。"],
-    reset: ["重新学习", "当天连对次数和累计完成天数会清零，备注和历史保留。"],
+    reset: ["重新学习", "所选词的记忆进度和掌握状态将清零。词条、备注和答题历史会保留。"],
     restore: ["恢复词条", "卡片会恢复到词库，保留移入回收站前的学习进度。"],
     retry: ["联网补缺", "词典只填写空白字段。"],
   };
   if (action === "export") return exportCSV(items).catch(showError);
   if (!actions[action]) return;
   const [label, explain] = actions[action];
-  const rules = state?.settings;
-  let detail = explain;
-  if (action === "reset") {
-    if (rules?.relearnOnce) detail += " 重学首日答对一次即可完成当天，掌握仍按累计天数判定。";
-    else if (rules?.firstTryMastery) detail += " 重学后首答正确即可掌握。";
+  const resetting = action === "reset";
+  if (resetting && !state) {
+    try { await refreshState(); }
+    catch (error) { showError(error); return; }
+    if (view !== "library" || !state) return;
   }
-  ask(`${label} · ${words.length} 个单词`, detail, label, async () => {
-    await api("/api/batch/" + action, items);
+  ask(`${label} · ${words.length} 个单词`, explain, label, async () => {
+    const request = resetting ? {...items, firstDay: el("reset-once").checked ? "once" : "plan"} : items;
+    await api("/api/batch/" + action, request);
     setSelectionMode(false);
-    await refreshLibrary();
-    await refreshState();
-  }, action === "remove" || action === "reset", words);
+    const refreshed = await Promise.allSettled([refreshLibrary(), refreshState()]);
+    if (refreshed.some(result => result.status === "rejected")) {
+      showError(new Error("操作已保存。部分内容暂未刷新，可切换页面查看。"));
+    }
+  }, action === "remove" || resetting, words, resetting ? state.settings : undefined);
 }
 
 async function exportCSV(items) {
@@ -1601,7 +1605,7 @@ async function openHistory(entry) {
   };
   el("history-list").replaceChildren(...history.map(row => {
     const item = document.createElement("li");
-    const rule = row.firstTryMastered ? "（首次记住即掌握）" : row.legacy ? "（旧规则）" : row.recall ? "（易错词回顾）" : row.dayPassed ? (row.credit ? "（完成今日记忆）" : "（当天已计入）") : "";
+    const rule = row.firstTryMastered ? "（首答直接掌握）" : row.legacy ? "（旧规则）" : row.recall ? "（易错词回顾）" : row.dayPassed ? (row.credit ? "（完成今日记忆）" : "（当天已计入）") : "";
     const suffix = rule + (row.undone ? "（已撤销）" : "");
     item.textContent = [row.day, items[row.kind] + suffix].join(" · ");
     return item;
@@ -1893,13 +1897,6 @@ function selectSettingsTab(active) {
   }
 }
 
-function renderFirstReviewMode(value) {
-  const field = el("first-review-mode");
-  field.value = value;
-  el("first-review-help").textContent = firstReviewModes[value].help;
-  controls.syncSelect(field);
-}
-
 async function openSettings(intent) {
   await flushNote();
   if (!state) await refreshState(intent);
@@ -1911,11 +1908,6 @@ async function openSettings(intent) {
   el("custom-limit").value = prefs.limit || 20;
   el("goal").value = prefs.goal;
   el("daily-goal").value = prefs.dailyGoal;
-  const mode = Object.keys(firstReviewModes).find(key => {
-    const {firstTryMastery, relearnOnce} = firstReviewModes[key];
-    return firstTryMastery === !!prefs.firstTryMastery && relearnOnce === !!prefs.relearnOnce;
-  });
-  renderFirstReviewMode(mode);
   el("study-rollover").value = prefs.rollover || "05:00";
   renderStudyRollover();
   el("online").checked = prefs.online;
@@ -1979,12 +1971,6 @@ function commitSetting(input) {
       el("custom-limit").focus();
       el("custom-limit").select();
     } else settingsDraft.limit = Number(input.value);
-    return;
-  }
-  if (input.id === "first-review-mode") {
-    const {firstTryMastery, relearnOnce} = firstReviewModes[input.value];
-    Object.assign(settingsDraft, {firstTryMastery, relearnOnce});
-    renderFirstReviewMode(input.value);
     return;
   }
   const key = {
@@ -2691,7 +2677,8 @@ el("undo").onclick = () => requestUndo();
 el("reveal").onclick = () => toggleReveal();
 el("forgot").onclick = () => state?.waitingForNext ? slideReview() : vote(false);
 el("pass").onclick = () => slideReview();
-el("pass-today").onclick = () => slideReview({passToday: true});
+el("pass-today").onclick = () => slideReview({purpose: "day"});
+el("master-word").onclick = () => slideReview({purpose: "master"});
 el("personal-note").oninput = noteInput;
 el("personal-note").oncompositionend = noteInput;
 el("personal-note").onblur = () => flushNote().catch(showError);

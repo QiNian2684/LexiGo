@@ -15,15 +15,16 @@ const defaultDailyGoal = 3
 const defaultLimit = 20
 
 type settings struct {
-	Limit           int    `json:"limit"`
-	Goal            int    `json:"goal"`
-	DailyGoal       int    `json:"dailyGoal,omitempty"`
-	Online          bool   `json:"online"`
-	ShowIPA         bool   `json:"showIPA"`
-	ExamDate        string `json:"examDate,omitempty"`
-	Rollover        string `json:"rollover,omitempty"`
-	FirstTryMastery bool   `json:"firstTryMastery,omitempty"`
-	RelearnOnce     bool   `json:"relearnOnce,omitempty"`
+	Limit              int    `json:"limit"`
+	Goal               int    `json:"goal"`
+	DailyGoal          int    `json:"dailyGoal,omitempty"`
+	Online             bool   `json:"online"`
+	ShowIPA            bool   `json:"showIPA"`
+	ExamDate           string `json:"examDate,omitempty"`
+	Rollover           string `json:"rollover,omitempty"`
+	FirstTryMastery    bool   `json:"firstTryMastery,omitempty"` // Legacy data import.
+	RelearnOnce        bool   `json:"relearnOnce,omitempty"`     // Legacy data import.
+	RelearnDefaultOnce bool   `json:"relearnDefaultOnce,omitempty"`
 }
 
 func (s settings) valid() bool {
@@ -37,6 +38,7 @@ func (s settings) validLongGoal() bool {
 type progress struct {
 	DailyDay       string `json:"dailyDay,omitempty"`
 	RelearnDay     string `json:"relearnDay,omitempty"`
+	RelearnPending bool   `json:"relearnPending,omitempty"`
 	DailyCount     int    `json:"dailyCount,omitempty"`
 	DailyTarget    int    `json:"dailyTarget,omitempty"`
 	RetryGap       int    `json:"retryGap,omitempty"`
@@ -137,7 +139,7 @@ func (s *store) reset(card *wordCard, day string, extra bool) {
 	card.Deleted = false
 	card.LastPass = ""
 	card.DailyDay, card.DailyCount, card.DailyTarget = "", 0, 0
-	card.RelearnDay = ""
+	card.RelearnDay, card.RelearnPending = "", false
 	card.RepeatAt, card.RetryGap = 0, 0
 	card.LegacyMastered = false
 	if extra {
@@ -160,16 +162,18 @@ var errStaleReview = errors.New("复习卡已更新，请按当前卡片继续�
 var errWordConflict = errors.New("词库里已有这个拼写，包括回收站中的词条。")
 
 func (s *store) vote(day, key string, version int, order uint64, remembered bool) (voteResult, error) {
-	return s.recordVote(day, key, version, order, remembered, false, false)
+	return s.recordVote(day, key, version, order, remembered, false, countAnswer)
 }
 
-func (s *store) recordVote(day, key string, version int, order uint64, remembered, hold, passToday bool) (voteResult, error) {
+func (s *store) recordVote(day, key string, version int, order uint64, remembered, hold bool, purpose answerPurpose) (voteResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	plan := s.planReview(day)
 	state := s.reviewState(plan)
-	if state.Current == nil || state.Waiting || (passToday && state.Current.Recall) || state.Current.Key != key ||
-		state.Current.Reviews != version || state.Current.Order != order {
+	if state.Current == nil || state.Waiting || state.Current.Key != key ||
+		state.Current.Reviews != version || state.Current.Order != order ||
+		(purpose != countAnswer && (!remembered || hold || state.Current.Recall)) ||
+		(purpose == masterWord && !state.Current.CanMaster) {
 		return voteResult{}, errStaleReview
 	}
 	card := s.db.Words[key]
@@ -179,12 +183,12 @@ func (s *store) recordVote(day, key string, version int, order uint64, remembere
 	now := time.Now().UTC()
 	entry := event{Day: day, OccurredAt: &now, Card: card.ID, Word: card.Word, Tick: card.Order, Before: &before, Extra: card.ExtraDay == day, Recall: state.Current.Recall,
 		Waiting:      hold && !remembered,
-		RecallAnswer: state.Current.RecallPending && !(passToday && state.Current.RecallRetesting)}
+		RecallAnswer: state.Current.RecallPending && !(purpose == finishDay && state.Current.RecallRetesting)}
 	if entry.Recall {
 		card.recordAnswer(day, remembered, &entry)
 	} else {
-		rule := s.ordinaryDayRule(day, card, passToday)
-		card.answer(day, remembered, passToday, rule, session.credited[card.ID], session.votes, &entry)
+		rule := card.ordinaryDayRule(day, s.db.Settings.DailyGoal)
+		card.answer(day, remembered, purpose, rule, session.credited[card.ID], session.votes, &entry)
 	}
 
 	s.db.Events = append(s.db.Events, entry)
@@ -260,13 +264,17 @@ func (s *store) undo(day string) (reviewState, error) {
 	item := &s.db.Events[index]
 	old := card.progress
 	card.progress = *item.Before
+	// Old answer snapshots predate the queued first-day choice.
+	if !item.Recall && card.DailyDay == "" && old.RelearnDay == day {
+		card.RelearnPending = true
+	}
 	wasWaiting := item.Waiting
 	item.Waiting = false
 	item.Undone = true
 	firstEvent := index
 	var adjusted *event
 	var previous event
-	target := card.retryTarget(day, s.db.Settings.DailyGoal)
+	target := card.ordinaryDayRule(day, s.db.Settings.DailyGoal).retryTarget
 	if !item.Recall && card.DailyDay == day && card.DailyTarget != target {
 		last := s.latestAnswerIndexes(day)
 		if i, ok := last[card.ID]; ok {
@@ -323,6 +331,8 @@ func (s *store) changeSettingsAt(now time.Time, target settings) (reviewState, e
 func (s *store) updateSettings(day, floor string, target settings) (reviewState, error) {
 	old := s.db.Settings
 	oldFloor := s.db.StudyDayFloor
+	target.FirstTryMastery, target.RelearnOnce = false, false
+	target.RelearnDefaultOnce = old.RelearnDefaultOnce
 	s.db.Settings = target
 	s.db.StudyDayFloor = floor
 	var keys []string
@@ -340,7 +350,7 @@ func (s *store) updateSettings(day, floor string, target settings) (reviewState,
 		if old.DailyGoal == target.DailyGoal || card.Deleted || card.Mastered || card.DailyDay != day || card.passedOn(day) {
 			continue
 		}
-		dailyTarget := card.retryTarget(day, target.DailyGoal)
+		dailyTarget := card.ordinaryDayRule(day, target.DailyGoal).retryTarget
 		if card.DailyTarget == dailyTarget {
 			continue
 		}
@@ -529,7 +539,14 @@ func (s *store) list(selecting selection, page int, all bool) listResult {
 	return result
 }
 
-func (s *store) batch(day string, input selection, action string) (int, error) {
+type relearnFirstDay string
+
+const (
+	relearnFollowPlan relearnFirstDay = "plan"
+	relearnOneAnswer  relearnFirstDay = "once"
+)
+
+func (s *store) batch(day string, input selection, action string, firstDay relearnFirstDay) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var cards []*wordCard
@@ -551,12 +568,18 @@ func (s *store) batch(day string, input selection, action string) (int, error) {
 	old := make([]wordCard, 0, len(cards))
 	keys := make([]string, 0, len(cards))
 	oldOrder, count := s.db.NextOrder, len(s.db.Events)
+	previousDefault := s.db.Settings.RelearnDefaultOnce
+	oneAnswer := firstDay == relearnOneAnswer || (firstDay == "" && previousDefault)
+	if action == "reset" && firstDay != "" {
+		s.db.Settings.RelearnDefaultOnce = oneAnswer
+	}
 	for _, card := range cards {
 		old = append(old, *card)
 		keys = append(keys, card.Key)
 		switch action {
 		case "reset":
 			s.reset(card, day, false)
+			card.RelearnPending = oneAnswer
 		case "remove", "restore":
 			card.Deleted = action == "remove"
 			s.advance(card)
@@ -572,6 +595,7 @@ func (s *store) batch(day string, input selection, action string) (int, error) {
 			*cards[i] = old[i]
 		}
 		s.db.NextOrder, s.db.Events = oldOrder, s.db.Events[:count]
+		s.db.Settings.RelearnDefaultOnce = previousDefault
 		return 0, err
 	}
 	return len(cards), nil

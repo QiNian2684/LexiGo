@@ -199,7 +199,7 @@ func TestGoalChangeAndTrash(t *testing.T) {
 		t.Fatal("existing mastery or new goal incorrectly applied")
 	}
 	for _, action := range []string{"remove", "restore", "reset"} {
-		if count, err := s.batch(day, selection{Keys: []string{"chronic", "chronic"}}, action); err != nil || count != 1 {
+		if count, err := s.batch(day, selection{Keys: []string{"chronic", "chronic"}}, action, ""); err != nil || count != 1 {
 			t.Fatalf("batch %s: %d %v", action, count, err)
 		}
 	}
