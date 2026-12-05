@@ -75,6 +75,7 @@ let libraryGoal;
 let libraryLookupActive = false;
 let searchTimer;
 let librarySearchPending = false;
+let libraryBatchResult = 0;
 let preview, previewStart, previewDismiss;
 let librarySelecting = false;
 const selected = new Map();
@@ -906,6 +907,7 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
   const update = () => {
     if (intent !== viewRequest) return;
     if (next !== "library") {
+      if (previous === "library") clearLibraryBatchStatus();
       if (librarySelecting) setSelectionMode(false);
       else closeWordPreview();
     }
@@ -1337,6 +1339,7 @@ async function refreshLibrary() {
     data = await api("/api/cards?" + new URLSearchParams({...query, all: "true"}));
   } catch (error) {
     if (!current()) return;
+    if (librarySearchPending && libraryRows.length) clearLibraryResults();
     if (librarySearchPending || !libraryRows.length) {
       setLibrarySearchPending(false);
       el("results").textContent = "";
@@ -1499,7 +1502,13 @@ function clearLibraryResults() {
   el("results").textContent = "";
 }
 
+function clearLibraryBatchStatus() {
+  libraryBatchResult++;
+  message("library-batch-status");
+}
+
 function runSearch() {
+  clearLibraryBatchStatus();
   clearLibraryResults();
   controls.close(false);
   setLibrarySearchPending(true);
@@ -1562,14 +1571,28 @@ async function batchAction(action, items, words) {
     catch (error) { showError(error); return; }
     if (view !== "library" || !state) return;
   }
+  clearLibraryBatchStatus();
+  const intent = libraryBatchResult;
   ask(`${label} · ${words.length} 个单词`, explain, label, async () => {
     const request = resetting ? {...items, firstDay: el("reset-once").checked ? "once" : "plan"} : items;
-    await api("/api/batch/" + action, request);
+    const {count} = await api("/api/batch/" + action, request);
+    const done = count ? `已处理 ${count} 个单词：${label}。` : "没有词条需要变更。";
+    message("library-batch-status", done);
+    setLibrarySearchPending(true);
     setSelectionMode(false);
-    const refreshed = await Promise.allSettled([refreshLibrary(), refreshState()]);
-    if (refreshed.some(result => result.status === "rejected")) {
-      showError(new Error("操作已保存。部分内容暂未刷新，可切换页面查看。"));
-    }
+    showSelection();
+    // Refresh failures are separate from the committed operation. Old rows
+    // stay inactive until the refreshed list arrives or is discarded.
+    const listUpdate = refreshLibrary();
+    const stateUpdate = refreshState();
+    listUpdate.catch(() => {
+      if (intent === libraryBatchResult) message("library-batch-status", done + "词库暂未刷新，请重试加载，无需再次操作。");
+    });
+    stateUpdate.catch(() => {
+      if (intent === libraryBatchResult && el("library-batch-status").textContent === done) {
+        message("library-batch-status", done + "复习状态暂未刷新，无需再次操作。");
+      }
+    });
   }, action === "remove" || resetting, words, resetting ? state.settings : undefined);
 }
 

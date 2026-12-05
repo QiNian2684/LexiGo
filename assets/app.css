@@ -546,7 +546,8 @@ input[type=checkbox]:disabled { opacity: .55; cursor: default; }
   display: flex; flex-wrap: wrap; align-items: center; gap: .56rem;
   padding: .36rem 1rem .75rem; border-bottom: 1px solid var(--line);
 }
-.batch-bar[data-selecting] {
+.library-batch-status { flex-basis: 100%; margin: 0; }
+.batch-bar:is([data-selecting], :has(.library-batch-status:not([hidden]))) {
   position: sticky; top: 0; z-index: 2; background: var(--surface);
   border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 }

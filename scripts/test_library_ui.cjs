@@ -207,13 +207,60 @@ async function run(browser, viewport, android) {
     assert.equal(await css("#reset-plan").isChecked(), true);
     assert.equal(await css("#reset-plan-count").textContent(), "连对 3 次");
     await css("#reset-once").check();
-    const submitted = page.waitForRequest(request => request.url().endsWith("/api/batch/reset"));
-    await css("#action-confirm").click();
-    assert.deepEqual((await submitted).postDataJSON(), {keys: batchWords.slice(0, 74).reverse(), firstDay: "once"});
-    await css("#action-dialog").waitFor({state:"hidden"});
-    assert.equal(await css("#word-list input[type=checkbox]:visible").count(), 0);
+    let writes = 0, failWrite = true, committed = false;
+    const routeBatch = async route => {
+      writes++;
+      assert.deepEqual(route.request().postDataJSON(), {keys: batchWords.slice(0, 74).reverse(), firstDay: "once"});
+      if (failWrite) return route.fulfill({status: 503, json: {error: "测试：批量写入失败"}});
+      const response = await route.fetch();
+      committed = response.ok();
+      return route.fulfill({response});
+    };
+    let releaseList, reportList;
+    const refreshing = new Promise(resolve => { reportList = resolve; });
+    const holdList = new Promise(resolve => { releaseList = resolve; });
+    const routeList = async route => {
+      if (!committed) return route.continue();
+      reportList();
+      await holdList;
+      return route.fulfill({status: 503, json: {error: "测试：词库刷新失败"}});
+    };
+    await page.route("**/api/batch/reset", routeBatch);
+    await page.route("**/api/cards?*", routeList);
+    try {
+      await css("#action-confirm").click();
+      await page.getByText("测试：批量写入失败", {exact: true}).waitFor();
+      assert.equal(await css("#action-dialog").isVisible(), true);
+      assert.equal(await css("#reset-once").isChecked(), true);
+      assert.equal(await css("#selection-count").innerText(), "已选 74 个");
+      assert.equal(committed, false);
+      failWrite = false;
+      await css("#action-confirm").click();
+      await refreshing;
+      await css("#action-dialog").waitFor({state:"hidden"});
+      await visible("已处理 74 个单词：重新学习。");
+      assert.equal(await css("#word-list").evaluate(list => list.inert), true);
+      assert.equal(await css("#toggle-selection").isEnabled(), false);
+      assert.equal(await css("#word-list input[type=checkbox]:visible").count(), 0);
+      releaseList();
+      await visible("无法加载词库");
+      await visible("已处理 74 个单词：重新学习。词库暂未刷新，请重试加载，无需再次操作。");
+      assert.equal(await css("#word-list .word-row").count(), 0);
+      assert.equal(writes, 2);
+      const history = await context.request.get(new URL("/api/history/" + batchWords[0], url).href);
+      assert.equal((await history.json()).filter(x => x.kind === "reset").length, 1);
+    } finally {
+      releaseList();
+      await page.unroute("**/api/batch/reset", routeBatch);
+      await page.unroute("**/api/cards?*", routeList);
+    }
+    await css("#library-empty-action").click();
+    await visible("共 124 个");
+    for (const rendered of [96, 124]) {
+      await css(".shell").evaluate(shell => shell.scrollTo({top: shell.scrollHeight}));
+      await page.waitForFunction(rendered => document.querySelector("#word-list").childElementCount === rendered, rendered);
+    }
     const offset = await css(".shell").evaluate(shell => shell.scrollTop);
-    assert.ok(offset > 0, "batch operations should keep the list position");
     await css('nav button[data-view="settings"]').click();
     await css("#daily-goal").waitFor({state:"visible"});
     assert.equal(await css("#first-review-mode").count(), 0);
@@ -310,6 +357,32 @@ async function run(browser, viewport, android) {
         if (failure !== "import") await page.unroute(endpoint, refreshRoute);
       }
     }
+    await css('nav button[data-view="library"]').click();
+    await css("#search").fill("terrain");
+    await visible("共 1 个");
+    await css("#toggle-selection").click();
+    await choose("selection-scope", "全选结果");
+    await choose("batch-action", "移入回收站");
+    const noReviewRefresh = route => route.fulfill({status: 503, json: {error: "测试：复习刷新失败"}});
+    await page.route("**/api/state", noReviewRefresh);
+    try {
+      await css("#action-confirm").click();
+      await css("#action-dialog").waitFor({state: "hidden"});
+      await visible("已处理 1 个单词：移入回收站。复习状态暂未刷新，无需再次操作。");
+      await visible("没有匹配的单词");
+    } finally {
+      await page.unroute("**/api/state", noReviewRefresh);
+    }
+    await choose("filter", "回收站");
+    await visible("共 1 个");
+    await css("#toggle-selection").click();
+    await choose("selection-scope", "全选结果");
+    await choose("batch-action", "从回收站恢复");
+    await css("#action-confirm").click();
+    await css("#action-dialog").waitFor({state: "hidden"});
+    await visible("已处理 1 个单词：恢复词条。");
+    const trashHistory = await context.request.get(new URL("/api/history/terrain", url).href);
+    assert.deepEqual((await trashHistory.json()).map(x => x.kind).sort(), ["add", "remove", "restore"]);
     assert.deepEqual(failures, []);
     console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, selection, per-batch relearning, study settings, mastery actions, and import recovery.`);
   } finally {
