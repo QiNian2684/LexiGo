@@ -299,7 +299,7 @@ async function run(browser, viewport, android) {
       const actions = await bounds("#card-direct-actions");
       assert.ok(Math.abs(card.x - actions.x) < 1 && Math.abs(card.width - actions.width) < 1,
         "the bar should match the card's horizontal edges");
-      assert.ok(actions.y >= card.y + card.height, "actions should follow the card, not cover its text");
+      assert.ok(actions.y + actions.height <= card.y, "actions should be above the card, not cover its text");
       return actions;
     };
     await bar.waitFor({state: "visible"});
@@ -320,6 +320,7 @@ async function run(browser, viewport, android) {
     await css("#reveal").click();
     await submitReview("#forgot");
     await css("#master-word").waitFor({state: "hidden"});
+    await css(".shell").evaluate(shell => shell.scrollTo({top: 0, behavior: "instant"}));
     const whole = await aligned();
     assert.ok(Math.abs((await bounds("#pass-today")).width - whole.width) <= 2,
       "the only available action should fill the bar");
@@ -332,6 +333,24 @@ async function run(browser, viewport, android) {
     assert.equal(mastered.request.masterWord, true);
     assert.equal(mastered.result.graduated, true);
     await css("#reveal").click();
+    await css("#card-direct-actions").waitFor({state: "visible"});
+    assert.equal(await css("#pass-today").isEnabled(), true, "the quick action still works with the answer open");
+    if (android) {
+      await css("#details .detail-group").first().waitFor({state: "visible"});
+      await css("#details").evaluate(node => {
+        const long = document.createElement("p");
+        long.id = "test-long-definition";
+        long.textContent = "这是用于验证长释义滚动交互的测试文字。".repeat(150);
+        node.append(long);
+      });
+      await css(".shell").evaluate(shell => shell.scrollTo({top: shell.scrollHeight, behavior: "instant"}));
+      const scrolled = await css(".shell").evaluate(shell => shell.scrollTop);
+      assert.ok(scrolled > 0, "the answer should extend beyond the mobile viewport");
+      const sticky = await bounds("#card-direct-actions");
+      assert.ok(sticky.y >= 0 && sticky.y + sticky.height < viewport.height,
+        "quick actions should remain reachable while scrolling through the answer");
+      await css("#test-long-definition").evaluate(node => node.remove());
+    }
     const correct = await submitReview("#pass");
     assert.equal(correct.request.masterWord, false);
     assert.equal(correct.result.graduated, false);

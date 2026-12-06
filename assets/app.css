@@ -296,13 +296,14 @@ body:not(.platform-android) .swipe-cue { display: none; }
   padding: clamp(2rem, 4.5vw, 3.85rem) clamp(1.1rem, 4.1vw, 3rem) 1.65rem;
 }
 .card-direct-actions {
+  position: sticky;
+  inset-block-start: .3rem;
+  z-index: 3;
   display: flex;
   gap: .36rem;
-  margin-block-start: .55rem;
+  margin-block-end: .55rem;
   padding: .24rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--inset);
+  box-shadow: var(--shadow);
   overflow-anchor: none;
 }
 .card-direct-actions .button {
@@ -310,14 +311,16 @@ body:not(.platform-android) .swipe-cue { display: none; }
   min-inline-size: 0;
   min-block-size: 2.75rem;
   padding: .42rem .48rem;
-  border-radius: 999px;
   font-size: .875rem;
   gap: .32rem;
   text-wrap: balance;
 }
 .card-direct-actions .icon { flex: none; width: .94rem; height: .94rem; }
 .card-direct-actions:has(> button[hidden]) { padding: 0; }
-.card-direct-actions:has(> button[hidden]) > .button { border-color: transparent; }
+.card-direct-actions:has(> button[hidden]) > .button {
+  border-color: transparent;
+  border-radius: calc(var(--radius-panel) - 1px);
+}
 .english-word {
   max-width: 100%;
   margin: 0;
