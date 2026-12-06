@@ -339,6 +339,7 @@ async function run(browser, viewport, android) {
     });
     const shades = await paperShades();
     assert.ok(shades[0] < shades[1] && shades[1] < shades[2], "rear paper shade should sit between page and front card");
+    assert.ok(shades[1] - shades[0] > .65 * (shades[2] - shades[0]), "rear paper should be close in shade to the front card");
     const dayPart = await bounds("#pass-today");
     const masteryPart = await bounds("#master-word");
     assert.ok(Math.abs(dayPart.width - masteryPart.width) < 1 && dayPart.x + dayPart.width < masteryPart.x);
@@ -394,6 +395,7 @@ async function run(browser, viewport, android) {
     assert.equal(mastered.request.masterWord, true);
     assert.equal(mastered.result.graduated, true);
     await css("#reveal").click();
+    await page.waitForFunction(() => document.querySelector("#answer").getAttribute("aria-hidden") === "false");
     await css("#card-direct-actions").waitFor({state: "visible"});
     assert.equal(await css("#pass-today").isEnabled(), true, "the quick action still works with the answer open");
     if (android) {
@@ -404,12 +406,14 @@ async function run(browser, viewport, android) {
         long.textContent = "这是用于验证长释义滚动交互的测试文字。".repeat(150);
         node.append(long);
       });
+      await css(".shell").evaluate(shell => shell.scrollTo({top: 0, behavior: "instant"}));
+      const beforeScroll = await bounds("#card-direct-actions");
       await css(".shell").evaluate(shell => shell.scrollTo({top: shell.scrollHeight, behavior: "instant"}));
       const scrolled = await css(".shell").evaluate(shell => shell.scrollTop);
       assert.ok(scrolled > 0, "the answer should extend beyond the mobile viewport");
-      const sticky = await bounds("#card-direct-actions");
-      assert.ok(sticky.y >= 0 && sticky.y + sticky.height < viewport.height,
-        "quick actions should remain reachable while scrolling through the answer");
+      const afterScroll = await bounds("#card-direct-actions");
+      assert.ok(afterScroll.y + afterScroll.height < 0 && Math.abs(beforeScroll.y - afterScroll.y - scrolled) < 1,
+        "quick actions should scroll out of view with the card");
       await css("#test-long-definition").evaluate(node => node.remove());
     }
     const correct = await submitReview("#pass", android ? undefined : "2");

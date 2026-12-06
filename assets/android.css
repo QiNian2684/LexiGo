@@ -75,7 +75,8 @@ body.platform-android {
 .platform-android .nav button[aria-current="page"]::before, .platform-android .nav-indicator::before { display: none; }
 .platform-android #open-settings { margin: 0; }
 
-.platform-android button, .platform-android .settings-operation { touch-action: manipulation; }
+.platform-android,
+.platform-android :is(.shell, button, .settings-operation) { touch-action: pan-x pan-y; }
 .platform-android .quiet, .platform-android .button.small { min-height: 3rem; }
 .platform-android .page-heading { margin-bottom: 1rem; gap: .55rem; }
 .platform-android .page-heading h1 { font-size: clamp(1.65rem, 6vw, 2.02rem); }
@@ -101,9 +102,9 @@ body.platform-android {
 .platform-android .personal-note textarea { min-height: 6rem; max-height: none; overflow-y: hidden; resize: none; }
 .platform-android #card-metadata { margin-block: .8rem; }
 .platform-android[data-view="review"],
-.platform-android[data-view="review"] .shell { touch-action: pan-y pinch-zoom; }
+.platform-android[data-view="review"] .shell { touch-action: pan-y; }
 /* Reserve a downward drag across the scroller, including its empty space. */
-.platform-android[data-view="review"] .shell[data-swipe-reveal] { touch-action: pan-down pinch-zoom; }
+.platform-android[data-view="review"] .shell[data-swipe-reveal] { touch-action: pan-down; }
 .platform-android .swipe-content { position: relative; }
 .platform-android .review-card { position: relative; overflow-x: clip; overflow-y: visible; }
 .platform-android .swipe-cue {
@@ -114,16 +115,20 @@ body.platform-android {
 }
 .platform-android .swipe-cue[data-gesture="reveal"] {
   left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  top: calc(100% + .5rem);
+  transform: translateX(-50%);
   white-space: nowrap;
 }
 .platform-android .swipe-cue[data-gesture="forward"] { left: auto; right: .8rem; }
 .platform-android .vote-dock {
   grid-area: 2 / 1;
   z-index: 19;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
 }
 .platform-android .card-actions {
+  flex: none;
   padding: .53rem 1rem;
   background: var(--surface);
 }

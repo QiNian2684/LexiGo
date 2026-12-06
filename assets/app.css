@@ -295,25 +295,26 @@ body:not(.platform-android) .swipe-cue { display: none; }
   min-height: 16rem;
   padding: clamp(2rem, 4.5vw, 3.85rem) clamp(1.1rem, 4.1vw, 3rem) 1.65rem;
 }
-#review-view { --review-back-sheet: color-mix(in srgb, var(--surface) 54%, var(--canvas)); }
-.review-toolbar {
+#review-view { --review-back-sheet: color-mix(in srgb, var(--surface) 73%, var(--canvas)); }
+.review-toolbar, .review-sheet-front { position: relative; overflow-anchor: none; }
+.review-toolbar[data-resizing] { clip-path: inset(0 0 calc(-1 * var(--radius-panel))); }
+#review-error {
   position: sticky;
   inset-block-start: .3rem;
   z-index: 3;
+  margin: 0 0 .35rem;
   overflow-anchor: none;
 }
-#review-error { margin: 0 0 .35rem; }
 .card-direct-actions {
+  position: relative;
   display: flex;
   gap: .36rem;
   min-block-size: 3.2rem;
   padding: .18rem .32rem .24rem;
   border-radius: var(--radius-panel) var(--radius-panel) 0 0;
   background: var(--review-back-sheet);
-}
-/* The rear sheet continues behind the front card's rounded top corners. */
-.review-toolbar:has(.card-direct-actions:not([hidden])) + .review-sheet-front {
-  background: linear-gradient(var(--review-back-sheet) var(--radius-panel), transparent var(--radius-panel));
+  /* Continue behind the front corners, including while the sheet is moving. */
+  box-shadow: 0 var(--radius-panel) var(--review-back-sheet);
 }
 .card-direct-actions .button {
   flex: 1 1 0;
@@ -701,12 +702,15 @@ td:first-child, th:first-child { min-width: 7.4rem; }
 .settings-group h2 { font-size: 1.08rem; font-weight: 650; line-height: 1.45; }
 .settings-group header p { margin-top: .23rem; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .settings-group code { font: inherit; }
-.settings-fold summary {
+.settings-fold > summary {
   display: flex; align-items: center; justify-content: space-between; gap: .6rem;
   list-style: none; padding: .9rem var(--settings-inset); cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
 }
 .settings-fold summary::-webkit-details-marker { display: none; }
-.settings-fold summary .icon { color: var(--muted); }
+.settings-fold summary .icon { color: var(--muted); transition: transform var(--motion-panel) var(--motion-ease); }
 .settings-fold[open] summary .icon { transform: rotate(180deg); }
 .settings-note { margin: .15rem var(--settings-inset) .85rem; color: var(--muted); font-size: .8rem; }
 .setting-row {

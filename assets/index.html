@@ -47,8 +47,8 @@
           <progress id="day-meter" value="0" max="1" aria-label="今日复习进度"></progress>
         </div>
       </header>
+      <p class="notice error" id="review-error" role="alert" hidden></p>
       <div class="review-toolbar" id="review-toolbar">
-        <p class="notice error" id="review-error" role="alert" hidden></p>
         <div class="card-direct-actions" id="card-direct-actions" role="group" aria-label="当前单词快捷操作" hidden>
           <button class="button" type="button" id="pass-today" title="直接完成这个词当天的任务">
             <svg class="icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg><span>完成今天</span>
@@ -106,8 +106,8 @@
         <p id="empty-text" hidden></p>
         <button class="button primary" type="button" id="empty-action" hidden></button>
       </article>
-      <div class="swipe-cue" id="swipe-cue" aria-hidden="true"><svg class="icon"><use id="swipe-icon" href="/icons.svg#check"/></svg><span id="swipe-label">记住了</span></div>
       </div>
+      <div class="swipe-cue" id="swipe-cue" aria-hidden="true"><svg class="icon"><use id="swipe-icon" href="/icons.svg#check"/></svg><span id="swipe-label">记住了</span></div>
       </div>
       <div class="session-tools" id="session-tools" hidden>
         <span id="session-hint"></span>

@@ -13,6 +13,8 @@ const libraryObserver = globalThis.IntersectionObserver && new IntersectionObser
   if (entries.some(entry => entry.isIntersecting) && view === "library" && !librarySearchPending) appendLibraryRows();
 }, {root: mobile || windowsReview ? shell : null, rootMargin: "0px 0px 400px"});
 const wordPreview = el("word-preview");
+const reviewToolbar = el("review-toolbar");
+const reviewShortcuts = el("card-direct-actions");
 const reviewFrame = el("review-frame");
 const reviewStart = el("review-start");
 const flashcard = el("flashcard");
@@ -51,7 +53,7 @@ let pageTransition;
 let fallbackPageAnimation;
 let answerAnimation;
 let revealRequest = 0;
-let voteBarAnimation;
+let voteBarAnimations;
 let voteBarVisible = false;
 let settingsFrom = "review";
 let settingsOffset = 0;
@@ -59,6 +61,7 @@ let studying = false;
 let busy = false;
 let swiping = false;
 let swipeReturn;
+let swipeCueAnimation;
 let editTimer, editJob;
 let settingsDraft, settingsJob, settingsSaved;
 let reviewKeys = windowsReview ? JSON.parse(document.documentElement.dataset.reviewKeys) : undefined;
@@ -180,6 +183,10 @@ async function refreshState(intent = viewRequest, {recoverReview = false} = {}) 
   }
 }
 
+function hasReviewShortcuts(next) {
+  return studying && !practice && !!next.current && !next.current.recall;
+}
+
 function renderReview() {
   if (!state) return;
   const next = state;
@@ -201,7 +208,7 @@ function renderReview() {
   renderReviewKeys();
   voteActions.classList.toggle("awaiting-next", !!waiting);
   updateReviewControls();
-  el("card-direct-actions").hidden = !studying || !!practice || !next.current || !!next.current.recall;
+  reviewShortcuts.hidden = !hasReviewShortcuts(next);
   el("master-word").hidden = !next.current?.canMaster;
   const current = practice || (studying && next.current);
   flashcard.hidden = !current;
@@ -282,6 +289,7 @@ function empty(title, text, action, complete = false) {
 
 function clearAnswer() {
   revealRequest++;
+  if (!swiping) clearSwipeCue();
   revealButton.disabled = false;
   clearTimeout(noteTimer);
   revealed = undefined;
@@ -460,6 +468,7 @@ function playReviewMotion(element, frames, timing, options = {}) {
     // The frame clock starts after preparation, including any synchronous
     // measurement for the card and the dock. Pending effects hold frame zero.
     requestAnimationFrame(start => {
+      timing.start = start;
       for (const motion of timing.animations) {
         if (motion.playState === "running") motion.startTime = start;
       }
@@ -467,6 +476,10 @@ function playReviewMotion(element, frames, timing, options = {}) {
   }
   timing.animations.push(animation);
   return animation;
+}
+
+function resizeReviewElement(element, from, to, timing, options) {
+  return playReviewMotion(element, [{height: from + "px"}, {height: to + "px"}], timing, options);
 }
 
 function currentMotionFrame(element) {
@@ -479,19 +492,28 @@ function wantsVoteBar() {
     (windowsReview || answerExpanded());
 }
 
+function cancelVoteBarMotion() {
+  for (const animation of voteBarAnimations || []) animation.cancel();
+  voteBarAnimations = undefined;
+}
+
 function settleVoteBar(visible) {
   voteBarVisible = visible;
   voteDock.hidden = !visible;
   voteActions.inert = !visible || (mobile && swiping);
-  voteBarAnimation?.cancel();
-  voteBarAnimation = undefined;
+  cancelVoteBarMotion();
 }
 
-function moveVoteBar(from, to, timing, options) {
-  voteBarAnimation?.cancel();
+function moveVoteBar(visible, timing, options) {
+  const from = voteDock.hidden ? barLowered : currentMotionFrame(voteActions);
+  const height = voteDock.getBoundingClientRect().height;
+  cancelVoteBarMotion();
   voteDock.hidden = false;
-  voteBarAnimation = playReviewMotion(voteActions, [from, to], timing, options);
-  return voteBarAnimation;
+  const target = visible ? voteActions.getBoundingClientRect().height : 0;
+  const motion = playReviewMotion(voteActions, [from, visible ? barRaised : barLowered], timing, options);
+  voteBarAnimations = [motion];
+  if (height !== target) voteBarAnimations.push(resizeReviewElement(voteDock, height, target, timing, options));
+  return motion;
 }
 
 function syncVoteBar(timing) {
@@ -505,11 +527,14 @@ function syncVoteBar(timing) {
   }
   voteBarVisible = visible;
   voteActions.inert = !visible;
-  const from = voteBarAnimation ? currentMotionFrame(voteActions) : visible ? barLowered : barRaised;
-  const motion = moveVoteBar(from, visible ? barRaised : barLowered, timing);
-  motion.finished.then(() => {
-    if (voteBarAnimation === motion) settleVoteBar(visible);
-  }).catch(() => {});
+  try {
+    const motion = moveVoteBar(visible, timing);
+    motion.finished.then(() => {
+      if (voteBarAnimations?.[0] === motion) settleVoteBar(visible);
+    }).catch(() => {});
+  } catch {
+    settleVoteBar(visible);
+  }
 }
 
 function settleAnswerMotion(expanded) {
@@ -546,17 +571,25 @@ function setAnswerExpanded(expanded, animate = true) {
     const target = expanded
       ? answerContent.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom)
       : closedAnswerHeight();
-    const motions = [
-      playReviewMotion(answerPanel, [{height: height + "px"}, {height: target + "px"}], timing),
-      playReviewMotion(answerContent, [from, expanded ? visible : concealed], timing),
-      playReviewMotion(revealIcon, [{transform: rotation}, {transform: expanded ? "rotate(180deg)" : "rotate(0deg)"}], timing),
-    ];
-    answerPanel.style.height = "";
+    const motions = [];
     answerAnimation = motions;
-    motions[0].finished.then(() => {
-      if (answerAnimation === motions) settleAnswerMotion(expanded);
-    }).catch(() => {});
+    try {
+      const size = resizeReviewElement(answerPanel, height, target, timing);
+      motions.push(size);
+      motions.push(playReviewMotion(answerContent, [from, expanded ? visible : concealed], timing));
+      motions.push(playReviewMotion(revealIcon, [
+        {transform: rotation}, {transform: expanded ? "rotate(180deg)" : "rotate(0deg)"},
+      ], timing));
+      size.finished.then(() => {
+        if (answerAnimation === motions) settleAnswerMotion(expanded);
+      }).catch(() => {});
+    } catch {
+      settleAnswerMotion(expanded);
+    } finally {
+      answerPanel.style.height = "";
+    }
   }
+  if (expanded && swipeCue.dataset.gesture === "reveal") fadeSwipeCue(timing);
 }
 
 async function toggleReveal({animate = true, duringSlide = false, cardRequest} = {}) {
@@ -590,6 +623,9 @@ async function toggleReveal({animate = true, duringSlide = false, cardRequest} =
     if (intent === viewRequest && request === revealRequest) showError(error);
   } finally {
     if (request === revealRequest) {
+      if (swipeCue.dataset.gesture === "reveal" && !swipeCueAnimation) {
+        fadeSwipeCue(reviewTiming("--motion-card-in", "--motion-card-ease"));
+      }
       revealButton.disabled = false;
       syncRevealGesture();
     }
@@ -639,7 +675,7 @@ async function nextCard(beforeSwap) {
   try {
     await flushNote();
     const result = await api("/api/review/next", {order});
-    if (beforeSwap) await beforeSwap();
+    if (beforeSwap) await beforeSwap(result);
     showError();
     applyState(result, true);
     pageScroller().scrollTo({top: 0});
@@ -683,7 +719,7 @@ async function vote(remembered, {beforeSwap, purpose} = {}) {
       key: current.key, reviews: current.reviews, order: current.order, date, remembered, stay: !remembered,
       passToday: purpose === "day", masterWord: purpose === "master",
     });
-    if (beforeSwap) await beforeSwap();
+    if (beforeSwap) await beforeSwap(result);
     applyState(result, remembered);
     if (remembered) pageScroller().scrollTo({top: 0});
     completed = result.taskCompleted && result.date === date &&
@@ -736,7 +772,7 @@ async function undo(beforeSwap, result) {
       // toggleReveal will report a failed read after the restored word appears.
       await cardRequest.catch(() => {});
     }
-    if (beforeSwap) await beforeSwap();
+    if (beforeSwap) await beforeSwap(result);
     if (beforeSwap && result.current && studying) revealAfterUndo = !result.waitingForNext;
     applyState(result, Boolean(beforeSwap));
     if (beforeSwap) pageScroller().scrollTo({top: 0});
@@ -771,7 +807,33 @@ function reviewSlideContent() {
 
 function resetReviewSlide(content) {
   if (content) content.style.transform = "";
+}
+
+function clearSwipeCue() {
+  swipeCueAnimation?.cancel();
+  swipeCueAnimation = undefined;
   swipeCue.style.opacity = "";
+  swipeCue.style.removeProperty("--swipe-cue-offset");
+  delete swipeCue.dataset.gesture;
+}
+
+function fadeSwipeCue(timing, shift = 0) {
+  if (!swipeCue.dataset.gesture || swipeCueAnimation) return;
+  if (!timing || document.hidden) {
+    clearSwipeCue();
+    return;
+  }
+  const from = currentMotionFrame(swipeCue);
+  const to = {opacity: 0, transform: shift ? `translateX(${shift}px)` : from.transform};
+  try {
+    const motion = playReviewMotion(swipeCue, [from, to], timing);
+    swipeCueAnimation = motion;
+    motion.finished.then(() => {
+      if (swipeCueAnimation === motion) clearSwipeCue();
+    }).catch(() => {});
+  } catch {
+    clearSwipeCue();
+  }
 }
 
 function cancelReviewReturn() {
@@ -782,16 +844,24 @@ function cancelReviewReturn() {
 function returnReviewSwipe(offset, content = reviewSlideContent()) {
   cancelReviewReturn();
   resetReviewSlide(content);
-  if (!offset || !content || content !== reviewSlideContent()) return;
+  if (view !== "review" || content !== reviewSlideContent()) {
+    clearSwipeCue();
+    return;
+  }
   const timing = reviewTiming("--motion-card-in", "--motion-card-ease");
-  if (!timing) return;
-  const animation = playReviewMotion(content, [
-    {transform: `translateX(${offset}px)`}, {transform: "none"},
-  ], timing, {fill: "none"});
-  swipeReturn = animation;
-  animation.finished.then(() => {
-    if (swipeReturn === animation) swipeReturn = undefined;
-  }).catch(() => {});
+  try {
+    fadeSwipeCue(timing);
+    if (!offset || !content || !timing || document.hidden) return;
+    const animation = playReviewMotion(content, [
+      {transform: `translateX(${offset}px)`}, {transform: "none"},
+    ], timing, {fill: "none"});
+    swipeReturn = animation;
+    animation.finished.then(() => {
+      if (swipeReturn === animation) swipeReturn = undefined;
+    }).catch(() => {});
+  } catch {
+    clearSwipeCue();
+  }
 }
 
 function reviewFrameHeight(content) {
@@ -847,21 +917,27 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
   const oldContent = reviewSlideContent();
   const distance = exitTiming && oldContent ? oldContent.clientWidth : 0;
   const interruptedAnswer = answerAnimation;
+  const toolbarMotions = [];
   let barTarget = mobile && voteBarVisible;
-  let outgoing, incoming, resize, frameMotion, barMotion, completed, returnOffset;
+  let outgoing, incoming, resize, frameMotion, barMotion, toolbarHeight, completed, returnSwipe;
   cancelReviewReturn();
   resetReviewSlide(oldContent);
   swiping = true;
   reviewFrame.setAttribute("aria-busy", "true");
   if (mobile) voteActions.inert = true;
   updateReviewControls();
-  const animateExit = async () => {
+  const resizeToolbar = (from, to, timing) => {
+    reviewToolbar.setAttribute("data-resizing", "");
+    toolbarMotions.push(resizeReviewElement(reviewToolbar, from, to, timing));
+  };
+  const animateExit = async next => {
     if (!distance || reducedMotion.matches || document.hidden) return;
     const from = reviewFrame.getBoundingClientRect().height;
     const forecast = reversing || flashcard.hidden
       ? from
       : Math.min(from, reviewFrameHeight(cardFront) + closedAnswerHeight());
     const duration = exitTiming.options.duration + entryTiming.options.duration;
+    toolbarHeight = reviewToolbar.getBoundingClientRect().height;
     if (interruptedAnswer === answerAnimation) {
       for (const animation of interruptedAnswer || []) animation.pause();
     }
@@ -871,24 +947,59 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
       {transform: `translateX(${offset}px)`, opacity: 1},
       {transform: `translateX(${exit}px)`, opacity: 0},
     ], exitTiming);
+    fadeSwipeCue(exitTiming, direction * 16);
+    if (toolbarHeight && !hasReviewShortcuts(next)) {
+      resizeToolbar(toolbarHeight, 0, exitTiming);
+      toolbarMotions.push(playReviewMotion(reviewShortcuts, [
+        {transform: "none", opacity: 1}, {transform: `translateX(${direction * 40}px)`, opacity: 0},
+      ], exitTiming));
+      toolbarHeight = 0;
+    }
     // The outside edge keeps moving while the new content is swapped in.
     resize = startReviewResize(from, forecast, duration, exitTiming);
     frameMotion = resize.animation;
     if (!reversing && barTarget) {
       barTarget = false;
-      const position = voteBarAnimation ? currentMotionFrame(voteActions) : barRaised;
-      barMotion = moveVoteBar(position, barLowered, exitTiming, {duration, easing: frameEase(2)});
+      barMotion = moveVoteBar(false, exitTiming, {duration, easing: frameEase(2)});
     }
     await outgoing.finished.catch(() => {});
   };
-  const beforeSwap = () => animateExit().catch(() => {
+  const beforeSwap = next => animateExit(next).catch(() => {
     // The response has already committed. Apply it even if the visual transition fails.
     outgoing?.cancel();
     outgoing = undefined;
     frameMotion?.cancel();
+    clearSwipeCue();
+    for (const motion of toolbarMotions) motion.cancel();
     reviewFrame.removeAttribute("data-flipping");
     resetReviewSlide(oldContent);
   });
+  const animateEntry = async (changed, content) => {
+    const start = !changed ? currentMotionFrame(content) : {
+      transform: content === swipeContent ? `translateX(${-direction * 24}px)` : "translateY(6px)",
+      opacity: .55,
+    };
+    const from = reviewFrame.getBoundingClientRect().height;
+    const goal = reviewFrameHeight(content === swipeContent ? flashcard : content);
+    const shortcutsHeight = reviewShortcuts.getBoundingClientRect().height;
+    entryTiming.start = document.timeline.currentTime;
+    outgoing.cancel();
+    resetReviewSlide(oldContent);
+    incoming = playReviewMotion(content, [start, {transform: "none", opacity: 1}], entryTiming);
+    frameMotion = retargetReviewResize(resize, from, goal, entryTiming);
+    if (shortcutsHeight && shortcutsHeight !== toolbarHeight) {
+      resizeToolbar(toolbarHeight, shortcutsHeight, entryTiming);
+      if (!toolbarHeight) {
+        toolbarMotions.push(playReviewMotion(reviewShortcuts, [
+          {transform: `translateX(${-direction * 24}px)`, opacity: 0}, {transform: "none", opacity: 1},
+        ], entryTiming));
+      }
+    }
+    const barVisible = wantsVoteBar();
+    if (mobile && barTarget !== barVisible) barMotion = moveVoteBar(barVisible, entryTiming);
+    await Promise.allSettled([incoming.finished, frameMotion.finished, barMotion?.finished,
+      ...toolbarMotions.map(motion => motion.finished)]);
+  };
   try {
     // Hold the still-readable card at the user's release point until the
     // write succeeds. Otherwise the outgoing animation could leave a blank
@@ -899,31 +1010,18 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     else completed = await vote(true, {beforeSwap, purpose});
 
     const changed = !sameReview({card, date, waiting});
-    const barVisible = wantsVoteBar();
     const incomingTarget = reviewSlideContent();
-    if (!outgoing && !changed && entryTiming && !reducedMotion.matches) returnOffset = offset;
+    returnSwipe = !outgoing && !changed;
     if (outgoing && incomingTarget && entryTiming && !reducedMotion.matches) {
-      const start = !changed ? currentMotionFrame(incomingTarget) : {
-        transform: incomingTarget === swipeContent ? `translateX(${-direction * 24}px)` : "translateY(6px)",
-        opacity: .55,
-      };
-      const from = reviewFrame.getBoundingClientRect().height;
-      const goal = reviewFrameHeight(incomingTarget === swipeContent ? flashcard : incomingTarget);
-      entryTiming.start = document.timeline.currentTime;
-      outgoing?.cancel();
-      resetReviewSlide(oldContent);
-      incoming = playReviewMotion(incomingTarget, [start, {transform: "none", opacity: 1}], entryTiming);
-      frameMotion = retargetReviewResize(resize, from, goal, entryTiming);
-      if (mobile && barTarget !== barVisible) {
-        const position = voteDock.hidden ? barLowered : currentMotionFrame(voteActions);
-        barMotion = moveVoteBar(position, barVisible ? barRaised : barLowered, entryTiming);
-      }
-      await Promise.allSettled([incoming.finished, frameMotion.finished, barMotion?.finished]);
+      // Cleanup below reveals the committed result even if entry effects fail.
+      await animateEntry(changed, incomingTarget).catch(() => {});
     }
   } finally {
     outgoing?.cancel();
     incoming?.cancel();
     frameMotion?.cancel();
+    for (const motion of toolbarMotions) motion.cancel();
+    reviewToolbar.removeAttribute("data-resizing");
     reviewFrame.removeAttribute("data-flipping");
     reviewFrame.removeAttribute("aria-busy");
     resetReviewSlide(oldContent);
@@ -933,7 +1031,8 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     }
     settleVoteBar(wantsVoteBar());
     updateReviewControls();
-    if (returnOffset) returnReviewSwipe(returnOffset, oldContent);
+    if (returnSwipe) returnReviewSwipe(offset, oldContent);
+    else clearSwipeCue();
   }
   if (completed && view === "review") window.WordReviewCelebrate(emptyPanel);
 }
@@ -989,6 +1088,7 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
     document.body.dataset.view = next;
     if (next !== "review") {
       cancelReviewReturn();
+      clearSwipeCue();
       settleAnswerMotion(answerExpanded());
       settleVoteBar(false);
     }
@@ -2613,15 +2713,16 @@ if (mobile) {
   updateEditing();
 }
 
-for (const id of ["pass-today", "master-word"]) {
-  const button = el(id);
+const reviewShortcutButtons = [el("pass-today"), el("master-word")];
+let multiTouch = false;
+for (const button of reviewShortcutButtons) {
   let pressed, cancelClick;
   const moved = event => Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 10;
   const clearPress = event => {
     if (pressed?.id !== event.pointerId) return;
     // A touch target can keep implicit pointer capture after the finger leaves it.
     cancelClick = event.type !== "pointerup" || pressed.intent !== viewRequest || !sameReview(pressed) ||
-      (pressed.touch && (pressed.cancelled || moved(event) ||
+      (pressed.touch && (multiTouch || pressed.cancelled || moved(event) ||
         !button.contains(document.elementFromPoint(event.clientX, event.clientY))));
     const activateTouch = pressed.touch && !cancelClick;
     pressed = undefined;
@@ -2675,9 +2776,10 @@ if (mobile) {
 
   function placeSwipeCue(action) {
     swipeCue.dataset.gesture = action;
+    if (action === "reveal") return;
     const card = reviewFrame.getBoundingClientRect();
-    const toolbar = el("review-toolbar").getBoundingClientRect();
-    const top = Math.max(shell.getBoundingClientRect().top, toolbar.bottom) - card.top;
+    const alertBottom = el("review-error").getBoundingClientRect().bottom;
+    const top = Math.max(shell.getBoundingClientRect().top, alertBottom) - card.top;
     const maxOffset = Math.max(0, card.height - swipeCue.offsetHeight - 28);
     swipeCue.style.setProperty("--swipe-cue-offset", `${Math.max(0, Math.min(top, maxOffset))}px`);
   }
@@ -2692,14 +2794,20 @@ if (mobile) {
 
   document.addEventListener("click", event => {
     const fromTouch = event.pointerType === "touch" || event.sourceCapabilities?.firesTouchEvents;
-    if (fromTouch && event.detail && performance.now() < suppressClickUntil) {
+    if (fromTouch && event.detail && (multiTouch || performance.now() < suppressClickUntil)) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
   }, true);
   document.addEventListener("pointerdown", event => {
     if (event.pointerType !== "touch") return;
-    if (!event.isPrimary) { cancelDrag(); return; }
+    if (!event.isPrimary) {
+      multiTouch = true;
+      for (const button of reviewShortcutButtons) button.removeAttribute("data-pressed");
+      cancelDrag();
+      return;
+    }
+    multiTouch = false;
     suppressClickUntil = 0;
     if (drag || !canSwipe() || !shell.contains(event.target) || event.target.closest(independentControl)) return;
     const content = reviewSlideContent();
@@ -2739,6 +2847,7 @@ if (mobile) {
         return;
       }
       cancelReviewReturn();
+      clearSwipeCue();
       placeSwipeCue(drag.action);
       document.body.setPointerCapture(event.pointerId);
     }
@@ -2776,15 +2885,17 @@ if (mobile) {
     const distance = offsetFor(action, dx, dy);
     const onAxis = action === "reveal" ? dy >= Math.abs(dx) * 1.35 : Math.abs(dx) >= Math.abs(dy) * 1.4;
     if (!onAxis || Math.abs(distance) < threshold || !canSwipe() || !stillOnCard()) { cancelDrag(); return; }
-    if (action === "reveal") {
-      cancelDrag();
-      if (canRevealBySwipe()) await toggleReveal();
-      return;
-    }
     const reversing = action === "undo";
-    if (reversing ? !state.canUndo : !canAdvanceReview()) { cancelDrag(); return; }
+    const allowed = action === "reveal" ? canRevealBySwipe()
+      : reversing ? state.canUndo : canAdvanceReview();
+    if (!allowed) { cancelDrag(); return; }
     drag = undefined;
     cancelAnimationFrame(frame);
+    swipeCue.style.opacity = "1";
+    if (action === "reveal") {
+      await toggleReveal();
+      return;
+    }
     const offset = slideOffset(content, distance);
     if (reversing) await requestUndo({offset});
     else await slideReview({offset});
