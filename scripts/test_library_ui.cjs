@@ -299,11 +299,24 @@ async function run(browser, viewport, android) {
       const actions = await bounds("#card-direct-actions");
       assert.ok(Math.abs(card.x - actions.x) < 1 && Math.abs(card.width - actions.width) < 1,
         "the bar should match the card's horizontal edges");
-      assert.ok(actions.y + actions.height <= card.y, "actions should be above the card, not cover its text");
+      assert.ok(Math.abs(actions.y + actions.height - card.y) < 1,
+        "the back sheet should meet the front card with no page-colored gap");
       return actions;
     };
     await bar.waitFor({state: "visible"});
     await aligned();
+    const shades = await bar.evaluate(node => {
+      const ctx = document.createElement("canvas").getContext("2d");
+      const luminance = color => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data].slice(0,3).reduce((a,b) => a + b, 0);
+      };
+      return [document.body, node, document.querySelector("#review-frame")]
+        .map(e => luminance(getComputedStyle(e).backgroundColor));
+    });
+    assert.ok(shades[0] < shades[1] && shades[1] < shades[2], "rear paper shade should sit between page and front card");
     const dayPart = await bounds("#pass-today");
     const masteryPart = await bounds("#master-word");
     assert.ok(Math.abs(dayPart.width - masteryPart.width) < 1 && dayPart.x + dayPart.width < masteryPart.x);
