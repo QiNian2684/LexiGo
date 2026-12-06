@@ -107,7 +107,7 @@ body.platform-android {
 .platform-android .swipe-content { position: relative; }
 .platform-android .review-card { position: relative; overflow-x: clip; overflow-y: visible; }
 .platform-android .swipe-cue {
-  position: absolute; left: .8rem; top: .8rem; z-index: 2; opacity: 0;
+  position: absolute; left: .8rem; top: calc(.8rem + var(--swipe-cue-offset, 0px)); z-index: 2; opacity: 0;
   display: inline-flex; align-items: center; gap: .35rem; padding: .35rem .55rem;
   color: var(--accent); background: var(--accent-soft); border-radius: var(--radius-small);
   font-size: .84rem; pointer-events: none;

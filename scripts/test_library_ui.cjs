@@ -225,8 +225,16 @@ async function run(browser, viewport, android) {
       await holdList;
       return route.fulfill({status: 503, json: {error: "测试：词库刷新失败"}});
     };
+    let releaseState;
+    const holdState = new Promise(resolve => { releaseState = resolve; });
+    const routeState = async route => {
+      if (!committed) return route.continue();
+      await holdState;
+      return route.fulfill({status: 503, json: {error: "测试：重学后的复习状态未刷新"}});
+    };
     await page.route("**/api/batch/reset", routeBatch);
     await page.route("**/api/cards?*", routeList);
+    await page.route("**/api/state", routeState);
     try {
       await css("#action-confirm").click();
       await page.getByText("测试：批量写入失败", {exact: true}).waitFor();
@@ -254,8 +262,21 @@ async function run(browser, viewport, android) {
       await page.unroute("**/api/batch/reset", routeBatch);
       await page.unroute("**/api/cards?*", routeList);
     }
-    await css("#library-empty-action").click();
-    await visible("共 124 个");
+    try {
+      await css("#library-empty-action").click();
+      await visible("共 124 个");
+      await visible("已处理 74 个单词：重新学习。");
+      await css("#toggle-selection").click();
+      await css("#word-list input[type=checkbox]").first().check();
+      await choose("batch-action", "重新学习");
+      assert.equal(await css("#reset-once").isChecked(), true,
+        "the most recent saved choice should be selected before the review refresh finishes");
+      await css("#action-dialog [data-close]").click();
+      await css("#toggle-selection").click();
+    } finally {
+      releaseState();
+      await page.unroute("**/api/state", routeState);
+    }
     for (const rendered of [96, 124]) {
       await css(".shell").evaluate(shell => shell.scrollTo({top: shell.scrollHeight}));
       await page.waitForFunction(rendered => document.querySelector("#word-list").childElementCount === rendered, rendered);
@@ -304,8 +325,8 @@ async function run(browser, viewport, android) {
       return actions;
     };
     await bar.waitFor({state: "visible"});
-    await aligned();
-    const shades = await bar.evaluate(node => {
+    const split = await aligned();
+    const paperShades = () => bar.evaluate(node => {
       const ctx = document.createElement("canvas").getContext("2d");
       const luminance = color => {
         ctx.clearRect(0, 0, 1, 1);
@@ -316,17 +337,43 @@ async function run(browser, viewport, android) {
       return [document.body, node, document.querySelector("#review-frame")]
         .map(e => luminance(getComputedStyle(e).backgroundColor));
     });
+    const shades = await paperShades();
     assert.ok(shades[0] < shades[1] && shades[1] < shades[2], "rear paper shade should sit between page and front card");
     const dayPart = await bounds("#pass-today");
     const masteryPart = await bounds("#master-word");
     assert.ok(Math.abs(dayPart.width - masteryPart.width) < 1 && dayPart.x + dayPart.width < masteryPart.x);
     assert.ok(dayPart.height >= 44 && masteryPart.height >= 44, "both actions should be easy to tap");
+    if (!android) await page.setViewportSize({width: 710, height: 555});
+    const originalAppearance = await page.evaluate(() => {
+      const root = document.documentElement;
+      const original = {theme: root.dataset.theme, fontSize: root.style.fontSize};
+      root.dataset.theme = "dark";
+      root.style.fontSize = "21px";
+      return original;
+    });
+    const large = await aligned();
+    const darkShades = await paperShades();
+    assert.ok(darkShades[0] < darkShades[1] && darkShades[1] < darkShades[2], "the rear paper should stay distinct in dark mode");
+    const largeDay = await bounds("#pass-today");
+    const largeMastery = await bounds("#master-word");
+    assert.ok(largeDay.x >= large.x && largeMastery.x + largeMastery.width <= large.x + large.width + 1);
+    assert.ok(Math.abs(largeDay.width - largeMastery.width) < 1, "the actions should stay evenly divided at larger font sizes");
+    await page.evaluate(({theme, fontSize}) => {
+      const root = document.documentElement;
+      if (theme === undefined) delete root.dataset.theme;
+      else root.dataset.theme = theme;
+      root.style.fontSize = fontSize;
+    }, originalAppearance);
+    if (!android) await page.setViewportSize(viewport);
     if (process.env.REVIEW_LAYOUT_SHOTS) {
       await page.screenshot({path: process.env.REVIEW_LAYOUT_SHOTS + "/review-" + viewport.width + "-two.png"});
     }
-    const submitReview = async id => {
+    const submitReview = async (id, key) => {
       const result = page.waitForResponse(response => response.url().endsWith("/api/vote") && response.status() === 200);
-      await css(id).click();
+      if (key) {
+        await css("#review-view").focus();
+        await page.keyboard.press(key);
+      } else await css(id).click();
       const response = await result;
       return {request: response.request().postDataJSON(), result: await response.json()};
     };
@@ -337,6 +384,7 @@ async function run(browser, viewport, android) {
     const whole = await aligned();
     assert.ok(Math.abs((await bounds("#pass-today")).width - whole.width) <= 2,
       "the only available action should fill the bar");
+    assert.ok(Math.abs(split.height - whole.height) < 1, "going from two shortcuts to one should not shift the card");
     if (process.env.REVIEW_LAYOUT_SHOTS) {
       await page.screenshot({path: process.env.REVIEW_LAYOUT_SHOTS + "/review-" + viewport.width + "-one.png"});
     }
@@ -364,7 +412,7 @@ async function run(browser, viewport, android) {
         "quick actions should remain reachable while scrolling through the answer");
       await css("#test-long-definition").evaluate(node => node.remove());
     }
-    const correct = await submitReview("#pass");
+    const correct = await submitReview("#pass", android ? undefined : "2");
     assert.equal(correct.request.masterWord, false);
     assert.equal(correct.result.graduated, false);
     const today = await submitReview("#pass-today");
@@ -376,6 +424,30 @@ async function run(browser, viewport, android) {
     // write closes the dialog even if either independent refresh fails.
     const makeCSV = word => "word,pos,meaning,examples,exampleTranslation,etymology,note\n" +
       `${word},n.,测试资料,An example.,例句,构词,记忆提示`;
+    await input.fill(makeCSV("harbor"));
+    let releasePreview;
+    const holdPreview = new Promise(resolve => { releasePreview = resolve; });
+    const delayedPreview = async route => {
+      const response = await route.fetch();
+      await holdPreview;
+      return route.fulfill({response});
+    };
+    await page.route("**/api/import-preview", delayedPreview);
+    try {
+      const requested = page.waitForRequest("**/api/import-preview");
+      await importButton.click();
+      await requested;
+      await css('nav button[data-view="stats"]').click();
+      await css("#stats-view").waitFor();
+      releasePreview();
+      await page.waitForFunction(() => !importPreviewPending);
+      assert.equal(await css("#action-dialog").isVisible(), false, "a late preview must not open over another page");
+      await css('nav button[data-view="add"]').click();
+      assert.equal(await input.inputValue(), makeCSV("harbor"), "leaving during preview should preserve the draft");
+    } finally {
+      releasePreview();
+      await page.unroute("**/api/import-preview", delayedPreview);
+    }
     for (const [failure, word] of [["import-status", "terrain"], ["state", "harbor"], ["import", "anchor"]]) {
       const endpoint = "**/api/" + failure;
       let injectFailure = true;
@@ -460,7 +532,46 @@ async function run(browser, viewport, android) {
       const draft = await post("/api/import-preview", extra);
       await post("/api/import", {...extra, token: draft.token});
       await css('nav button[data-view="settings"]').click();
+      let releaseSettings, oldSettings;
+      let settingsAttempts = 0;
+      if (fileId === "#restore-file") {
+        const holdSettings = new Promise(resolve => { releaseSettings = resolve; });
+        oldSettings = async route => {
+          settingsAttempts++;
+          await holdSettings;
+          return route.fulfill({status: 503, json: {error: "测试：原设置保存失败"}});
+        };
+        await page.route("**/api/settings", oldSettings);
+        await css("#settings-learning-tab").click();
+        const requested = page.waitForRequest("**/api/settings");
+        await css("#daily-goal").fill("9");
+        await css("#daily-goal").press("Enter");
+        await requested;
+      }
       await css("#settings-data-tab").click();
+      if (fileId === "#transfer-file") {
+        let releaseFile;
+        const holdFile = new Promise(resolve => { releaseFile = resolve; });
+        const delayFile = async route => {
+          const response = await route.fetch();
+          await holdFile;
+          return route.fulfill({response});
+        };
+        await page.route("**/api/transfer/preview", delayFile);
+        try {
+          const requested = page.waitForRequest("**/api/transfer/preview");
+          await css(fileId).setInputFiles({name: "snapshot.lexi", mimeType: "application/json", buffer: snapshot});
+          await requested;
+          await css("#settings-learning-tab").click();
+          releaseFile();
+          await page.waitForFunction(() => !document.querySelector("#transfer-import").disabled);
+          assert.equal(await css("#action-dialog").isVisible(), false, "an abandoned file preview should not reopen on a different tab");
+          await css("#settings-data-tab").click();
+        } finally {
+          releaseFile();
+          await page.unroute("**/api/transfer/preview", delayFile);
+        }
+      }
       await css(fileId).setInputFiles({
         name: "snapshot" + extension, mimeType: "application/json", buffer: snapshot,
       });
@@ -480,6 +591,10 @@ async function run(browser, viewport, android) {
       await page.route("**/api/state", reload);
       try {
         await css("#action-confirm").click();
+        if (oldSettings) {
+          assert.equal(attempts, 0, "restore should wait for an already submitted settings write");
+          releaseSettings();
+        }
         await page.getByText("测试：恢复写入失败", {exact: true}).waitFor();
         assert.equal(await css("#action-dialog").isVisible(), true);
         assert.equal(await css("#restore-result").isVisible(), false);
@@ -497,11 +612,16 @@ async function run(browser, viewport, android) {
         assert.equal(await css("#review-view").isVisible(), true);
         assert.equal(await css("nav").evaluate(nav => nav.inert), false);
         assert.equal(attempts, 2, "reload must not resubmit a restore");
+        if (oldSettings) assert.equal(settingsAttempts, 1, "restore should not resubmit abandoned settings");
         const extraCard = await context.request.get(new URL("/api/card/" + extraWord, url).href);
         assert.equal(extraCard.status(), 404, "the extra word was absent from the restored snapshot");
         const known = await context.request.get(new URL("/api/history/terrain", url).href);
         assert.deepEqual((await known.json()).map(x => x.kind).sort(), ["add", "remove", "restore"]);
       } finally {
+        if (oldSettings) {
+          releaseSettings();
+          await page.unroute("**/api/settings", oldSettings);
+        }
         await page.unroute("**" + writePath, doWrite);
         await page.unroute("**/api/state", reload);
       }

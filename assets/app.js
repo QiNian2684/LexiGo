@@ -14,6 +14,7 @@ const libraryObserver = globalThis.IntersectionObserver && new IntersectionObser
 }, {root: mobile || windowsReview ? shell : null, rootMargin: "0px 0px 400px"});
 const wordPreview = el("word-preview");
 const reviewFrame = el("review-frame");
+const reviewStart = el("review-start");
 const flashcard = el("flashcard");
 const emptyPanel = el("review-empty");
 const swipeContent = el("swipe-content");
@@ -23,6 +24,7 @@ const answerPanel = el("answer");
 const answerContent = answerPanel.firstElementChild;
 const revealButton = el("reveal");
 const revealIcon = revealButton.querySelector(".icon");
+const actionDialog = el("action-dialog");
 const shortcutDialog = el("shortcut-dialog");
 const voteDock = el("vote-dock");
 const voteActions = el("vote-actions");
@@ -43,6 +45,7 @@ const dayFormat = new Intl.DateTimeFormat("zh-CN", {
 let state, revealed, practice, editing, confirmation;
 let view = "review";
 let viewRequest = 0;
+let stateRequest = 0;
 let pendingNavigation;
 let pageTransition;
 let fallbackPageAnimation;
@@ -55,6 +58,7 @@ let settingsOffset = 0;
 let studying = false;
 let busy = false;
 let swiping = false;
+let swipeReturn;
 let editTimer, editJob;
 let settingsDraft, settingsJob, settingsSaved;
 let reviewKeys = windowsReview ? JSON.parse(document.documentElement.dataset.reviewKeys) : undefined;
@@ -62,13 +66,16 @@ let recordingShortcut;
 let shortcutJob;
 let savedNote = "";
 let noteClock = 0;
-let noteTimer;
+let noteTimer, noteJob;
 let wordFileRequest = 0;
 let wordFileFormat = "";
 let wordFileReading = false;
 let importPreviewPending = false;
 let imported = [];
+let restoreWriting = false;
 let restoringView = false;
+let dataFileRequest = 0;
+let nativeTransferIntent;
 let importPending = false;
 let listRequest = 0;
 let libraryRows = [];
@@ -76,7 +83,7 @@ let libraryGoal;
 let libraryLookupActive = false;
 let searchTimer;
 let librarySearchPending = false;
-let libraryBatchResult = 0;
+let libraryBatchResult;
 let preview, previewStart, previewDismiss;
 let librarySelecting = false;
 const selected = new Map();
@@ -107,7 +114,11 @@ function message(id, text = "") {
   target.hidden = !text;
 }
 
-function showError(error) { message("error", error?.message || ""); }
+function showError(error) {
+  const reviewing = view === "review";
+  message("review-error", reviewing ? error?.message : "");
+  message("error", reviewing ? "" : error?.message);
+}
 function keyPath(key) { return encodeURIComponent(key); }
 
 function button(label, activate, extra = "") {
@@ -150,16 +161,23 @@ function applyState(next, force = false) {
   if (next.waitingForNext && studying && view === "review" && !practice && !busy && !answerExpanded() && !el("reveal").disabled) toggleReveal();
 }
 
-async function refreshState(intent = viewRequest) {
-  if (restoringView) return;
+async function refreshState(intent = viewRequest, {recoverReview = false} = {}) {
+  if (restoringView || (!recoverReview && (busy || swiping))) return;
+  const request = ++stateRequest;
   const old = state;
-  let next = await api("/api/state");
-  if (intent !== viewRequest) return;
-  const reviewing = view === "review" || (view === "settings" && settingsFrom === "review");
-  if (old && (old.date !== next.date || !old.current && next.current) && studying && reviewing && !practice && !noteDirty()) {
-    next = await api("/api/review/start", {});
+  const current = () => request === stateRequest && intent === viewRequest && state === old &&
+    (recoverReview || (!busy && !swiping));
+  try {
+    let next = await api("/api/state");
+    if (!current()) return;
+    const reviewing = view === "review" || (view === "settings" && settingsFrom === "review");
+    if (old && (old.date !== next.date || !old.current && next.current) && studying && reviewing && !practice && !noteDirty()) {
+      next = await api("/api/review/start", {});
+    }
+    if (current() && !noteDirty()) applyState(next);
+  } catch (error) {
+    if (current()) throw error;
   }
-  if (intent === viewRequest && state === old && !noteDirty()) applyState(next);
 }
 
 function renderReview() {
@@ -187,9 +205,8 @@ function renderReview() {
   el("master-word").hidden = !next.current?.canMaster;
   const current = practice || (studying && next.current);
   flashcard.hidden = !current;
-  el("review-start").hidden = !!practice || !!studying || !next.current;
+  reviewStart.hidden = !!practice || !!studying || !next.current;
   emptyPanel.hidden = !!practice || !!next.current;
-  reviewFrame.hidden = flashcard.hidden && emptyPanel.hidden;
   const regularDue = next.planned - next.remembered;
   const recallDue = next.due - regularDue;
   el("start-summary").textContent = regularDue
@@ -197,7 +214,7 @@ function renderReview() {
     : recallDue ? `${recallDue} 个易错词待回顾` : "";
   syncVoteBar();
   if (current) {
-    el("word").textContent = current.word;
+    if (el("word").textContent !== current.word) el("word").textContent = current.word;
     el("word").classList.toggle("long-word", current.word.length > 18);
     el("streak").hidden = !!practice;
     const regularProgress = current.relearning ? "重学首日 · 答对 1 次完成当天"
@@ -218,9 +235,11 @@ function renderReview() {
 }
 
 function updateReviewControls() {
-  const blocked = busy || swiping;
+  const blocked = busy || swiping || !!pendingNavigation;
   const waiting = !practice && state?.waitingForNext;
   const concealed = !answerExpanded();
+  swipeContent.inert = blocked;
+  el("start-review").disabled = el("empty-action").disabled = blocked;
   el("undo").disabled = !state?.canUndo || blocked;
   // The mobile dock stays visually unchanged during a flip. Inert locks it
   // even when both cards have their answers open.
@@ -241,7 +260,7 @@ function syncRevealGesture() {
   if (!mobile) return;
   shell.toggleAttribute("data-swipe-reveal", view === "review" &&
     !!(practice || studying && state?.current) && !answerExpanded() &&
-    !busy && !swiping && !revealButton.disabled);
+    !busy && !swiping && !pendingNavigation && !revealButton.disabled);
 }
 
 function masteryProgress(days, goal, mastered = false) {
@@ -403,9 +422,10 @@ function appendReferenceData(card, destination) {
 function renderDetails(card) {
   const {fields, sound, sources} = cardDetailSections(card, state?.settings.showIPA);
   sources.append(button("编辑卡片资料", async () => {
+    const intent = viewRequest;
     try {
       await flushNote();
-      await openEditor(card.key);
+      if (intent === viewRequest && !busy && !swiping && !pendingNavigation && revealed?.key === card.key) await openEditor(card.key);
     } catch (error) { showError(error); }
   }));
   el("details").replaceChildren(...fields);
@@ -587,41 +607,44 @@ function fitNote() {
 
 async function flushNote(background = false) {
   clearTimeout(noteTimer);
+  while (noteJob) await noteJob;
   if (!noteDirty()) return;
   const key = revealed.key;
   const value = el("personal-note").value;
   const clock = noteClock;
-  let card;
+  const job = api("/api/note/" + keyPath(key), {note: value, clock}, {keepalive: background});
+  noteJob = job;
   try {
-    card = await api("/api/note/" + keyPath(key), {note: value, clock}, {keepalive: background});
+    const card = await job;
+    if (revealed?.key === key && clock === noteClock) {
+      savedNote = card.personalNote;
+      if (savedNote !== value) { el("personal-note").value = savedNote; fitNote(); }
+      el("note-status").textContent = "";
+      el("note-status").classList.remove("note-error");
+    }
   } catch (error) {
     if (revealed?.key === key && clock === noteClock) {
       el("note-status").textContent = "备注保存失败，请修改或离开编辑框后重试。";
       el("note-status").classList.add("note-error");
     }
     throw error;
-  }
-  if (revealed?.key === key && clock === noteClock) {
-    savedNote = card.personalNote;
-    if (savedNote !== value) { el("personal-note").value = savedNote; fitNote(); }
-    el("note-status").textContent = "";
-    el("note-status").classList.remove("note-error");
-    }
+  } finally { noteJob = undefined; }
 }
 
 async function nextCard(beforeSwap) {
-  if (!studying || practice || busy || !state?.waitingForNext) return;
+  if (!studying || practice || busy || pendingNavigation || !state?.waitingForNext) return;
+  const {order} = state.current;
   busy = true;
   updateReviewControls();
   try {
     await flushNote();
-    const result = await api("/api/review/next", {order: state.current.order});
+    const result = await api("/api/review/next", {order});
     if (beforeSwap) await beforeSwap();
     showError();
     applyState(result, true);
     pageScroller().scrollTo({top: 0});
   } catch (error) {
-    if (error.status === 409) await refreshState().catch(() => {});
+    if (error.status === 409) await refreshState(viewRequest, {recoverReview: true}).catch(() => {});
     showError(error);
   } finally {
     busy = false;
@@ -647,14 +670,15 @@ function noteInput(event) {
 }
 
 async function vote(remembered, {beforeSwap, purpose} = {}) {
-  if (practice || busy || (swiping && !beforeSwap) || state?.waitingForNext || !canAdvanceReview(purpose)) return;
+  if (view !== "review" || practice || busy || pendingNavigation ||
+      (swiping && !beforeSwap) || state?.waitingForNext || !canAdvanceReview(purpose)) return;
+  const {current, date} = state;
   busy = true;
   updateReviewControls();
   showError();
   let completed = false;
   try {
     await flushNote();
-    const {current, date} = state;
     const result = await api("/api/vote", {
       key: current.key, reviews: current.reviews, order: current.order, date, remembered, stay: !remembered,
       passToday: purpose === "day", masterWord: purpose === "master",
@@ -665,7 +689,7 @@ async function vote(remembered, {beforeSwap, purpose} = {}) {
     completed = result.taskCompleted && result.date === date &&
       result.taskDone === result.taskTotal && !result.current;
   } catch (error) {
-    if (error.status === 409) await refreshState().catch(() => {});
+    if (error.status === 409) await refreshState(viewRequest, {recoverReview: true}).catch(() => {});
     showError(error);
   } finally {
     busy = false;
@@ -702,6 +726,10 @@ async function undo(beforeSwap, result) {
     // Waiting means the learner is still on the answered card. The server
     // restores its review count and order, which can change without a flip.
     if (!beforeSwap && (result.date !== date || result.current?.key !== current?.key)) return result;
+    if (result.date === date && sameCard(result.current, current) && result.waitingForNext === state.waitingForNext) {
+      applyState(result);
+      return;
+    }
     if (beforeSwap && result.current && (studying || result.waitingForNext)) {
       cardRequest = api("/api/card/" + keyPath(result.current.key));
       // Keep the old card visible while the restored answer is being prepared.
@@ -731,23 +759,39 @@ function canAdvanceReview(purpose) {
 }
 
 function sameReview({card, date, waiting}) {
-  return date === state?.date && sameCard(card, practice || state.current) &&
-    waiting === Boolean(state.waitingForNext);
+  return date === state?.date && sameCard(card, practice || state?.current) &&
+    waiting === Boolean(state?.waitingForNext);
 }
 
-function resetReviewSlide() {
-  swipeContent.style.transform = "";
-  swipeContent.style.opacity = "";
+function reviewSlideContent() {
+  if (!flashcard.hidden) return swipeContent;
+  if (!emptyPanel.hidden) return emptyPanel;
+  if (!reviewStart.hidden) return reviewStart;
+}
+
+function resetReviewSlide(content) {
+  if (content) content.style.transform = "";
   swipeCue.style.opacity = "";
 }
 
-function returnReviewSwipe(offset) {
-  resetReviewSlide();
-  if (!offset || flashcard.hidden) return;
+function cancelReviewReturn() {
+  swipeReturn?.cancel();
+  swipeReturn = undefined;
+}
+
+function returnReviewSwipe(offset, content = reviewSlideContent()) {
+  cancelReviewReturn();
+  resetReviewSlide(content);
+  if (!offset || !content || content !== reviewSlideContent()) return;
   const timing = reviewTiming("--motion-card-in", "--motion-card-ease");
-  if (timing) playReviewMotion(swipeContent, [
+  if (!timing) return;
+  const animation = playReviewMotion(content, [
     {transform: `translateX(${offset}px)`}, {transform: "none"},
   ], timing, {fill: "none"});
+  swipeReturn = animation;
+  animation.finished.then(() => {
+    if (swipeReturn === animation) swipeReturn = undefined;
+  }).catch(() => {});
 }
 
 function reviewFrameHeight(content) {
@@ -793,24 +837,26 @@ function retargetReviewResize(resize, from, target, timing) {
 }
 
 async function slideReview({offset = 0, reversing = false, purpose, undoResult} = {}) {
-  if (view !== "review" || !state || practice || busy || swiping ||
+  if (view !== "review" || !state || practice || busy || swiping || pendingNavigation ||
       (reversing ? !state.canUndo : !canAdvanceReview(purpose))) return;
   const {current: card, date, waitingForNext} = state;
   const waiting = Boolean(waitingForNext);
   const direction = reversing ? 1 : -1;
   const exitTiming = reviewTiming("--motion-card-out", "--motion-card-ease");
   const entryTiming = reviewTiming("--motion-card-in", "--motion-card-ease");
-  const oldContent = flashcard.hidden ? emptyPanel : swipeContent;
-  const distance = exitTiming && !reviewFrame.hidden ? oldContent.clientWidth : 0;
+  const oldContent = reviewSlideContent();
+  const distance = exitTiming && oldContent ? oldContent.clientWidth : 0;
   const interruptedAnswer = answerAnimation;
   let barTarget = mobile && voteBarVisible;
   let outgoing, incoming, resize, frameMotion, barMotion, completed, returnOffset;
+  cancelReviewReturn();
+  resetReviewSlide(oldContent);
   swiping = true;
   reviewFrame.setAttribute("aria-busy", "true");
   if (mobile) voteActions.inert = true;
   updateReviewControls();
-  const beforeSwap = async () => {
-    if (!distance || reducedMotion.matches) return;
+  const animateExit = async () => {
+    if (!distance || reducedMotion.matches || document.hidden) return;
     const from = reviewFrame.getBoundingClientRect().height;
     const forecast = reversing || flashcard.hidden
       ? from
@@ -835,29 +881,37 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     }
     await outgoing.finished.catch(() => {});
   };
+  const beforeSwap = () => animateExit().catch(() => {
+    // The response has already committed. Apply it even if the visual transition fails.
+    outgoing?.cancel();
+    outgoing = undefined;
+    frameMotion?.cancel();
+    reviewFrame.removeAttribute("data-flipping");
+    resetReviewSlide(oldContent);
+  });
   try {
     // Hold the still-readable card at the user's release point until the
     // write succeeds. Otherwise the outgoing animation could leave a blank
     // card while local storage is busy, or slide away an unsaved answer.
-    if (offset && exitTiming) swipeContent.style.transform = `translateX(${offset}px)`;
+    if (offset && exitTiming && oldContent) oldContent.style.transform = `translateX(${offset}px)`;
     if (reversing) await undo(beforeSwap, undoResult);
     else if (waiting) await nextCard(beforeSwap);
     else completed = await vote(true, {beforeSwap, purpose});
 
     const changed = !sameReview({card, date, waiting});
     const barVisible = wantsVoteBar();
-    const incomingTarget = !flashcard.hidden ? swipeContent : !emptyPanel.hidden ? emptyPanel : null;
+    const incomingTarget = reviewSlideContent();
     if (!outgoing && !changed && entryTiming && !reducedMotion.matches) returnOffset = offset;
     if (outgoing && incomingTarget && entryTiming && !reducedMotion.matches) {
       const start = !changed ? currentMotionFrame(incomingTarget) : {
-        transform: incomingTarget === emptyPanel ? "translateY(6px)" : `translateX(${-direction * 24}px)`,
+        transform: incomingTarget === swipeContent ? `translateX(${-direction * 24}px)` : "translateY(6px)",
         opacity: .55,
       };
       const from = reviewFrame.getBoundingClientRect().height;
-      const goal = reviewFrameHeight(incomingTarget === emptyPanel ? emptyPanel : flashcard);
+      const goal = reviewFrameHeight(incomingTarget === swipeContent ? flashcard : incomingTarget);
       entryTiming.start = document.timeline.currentTime;
       outgoing?.cancel();
-      resetReviewSlide();
+      resetReviewSlide(oldContent);
       incoming = playReviewMotion(incomingTarget, [start, {transform: "none", opacity: 1}], entryTiming);
       frameMotion = retargetReviewResize(resize, from, goal, entryTiming);
       if (mobile && barTarget !== barVisible) {
@@ -872,30 +926,36 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     frameMotion?.cancel();
     reviewFrame.removeAttribute("data-flipping");
     reviewFrame.removeAttribute("aria-busy");
-    resetReviewSlide();
+    resetReviewSlide(oldContent);
     swiping = false;
     if (interruptedAnswer === answerAnimation) {
       for (const animation of interruptedAnswer || []) animation.play();
     }
     settleVoteBar(wantsVoteBar());
     updateReviewControls();
-    if (returnOffset) returnReviewSwipe(returnOffset);
+    if (returnOffset) returnReviewSwipe(returnOffset, oldContent);
   }
   if (completed && view === "review") window.WordReviewCelebrate(emptyPanel);
 }
 
 async function stopReview() {
-  if (busy || swiping) return;
+  if (busy || swiping || pendingNavigation) return;
+  const showLibrary = !!practice;
+  busy = true;
+  updateReviewControls();
   try {
     await flushNote();
-    const showLibrary = !!practice;
     if (!showLibrary && studying) applyState(await api("/api/review/stop", {}));
     studying = false;
     practice = undefined;
     clearAnswer();
     renderReview();
-    if (showLibrary) await changeView("library");
   } catch (error) { showError(error); }
+  finally {
+    busy = false;
+    updateReviewControls();
+  }
+  if (showLibrary && !practice) await changeView("library");
 }
 
 function positionNavigationIndicator() {
@@ -928,6 +988,7 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
     view = next;
     document.body.dataset.view = next;
     if (next !== "review") {
+      cancelReviewReturn();
       settleAnswerMotion(answerExpanded());
       settleVoteBar(false);
     }
@@ -1000,6 +1061,7 @@ async function changeView(next, temporary) {
   if (!temporary && (pendingNavigation ? next === pendingNavigation.next && !pendingNavigation.temporary : staying)) return;
   const intent = ++viewRequest;
   pendingNavigation = {next, temporary};
+  updateReviewControls();
   try {
     if (staying) return;
     if (next === "settings") return await openSettings(intent);
@@ -1029,18 +1091,23 @@ async function changeView(next, temporary) {
   } catch (error) {
     if (intent === viewRequest) showError(error);
   } finally {
-    if (intent === viewRequest) pendingNavigation = undefined;
+    if (intent === viewRequest) {
+      pendingNavigation = undefined;
+      updateReviewControls();
+    }
   }
 }
 
 async function startReview(intent) {
-  if (busy) return;
+  if (busy || swiping || (intent === undefined && pendingNavigation)) return;
   const manual = intent === undefined;
   const old = state;
   if (manual) {
     intent = viewRequest;
     busy = true;
-    el("start-review").disabled = true;
+    el("restore-result").hidden = true;
+    showError();
+    updateReviewControls();
   }
   try {
     const result = await api("/api/review/start", {});
@@ -1054,7 +1121,6 @@ async function startReview(intent) {
   } finally {
     if (manual) {
       busy = false;
-      el("start-review").disabled = false;
       updateReviewControls();
     }
     if (intent === viewRequest && state?.waitingForNext && !answerExpanded()) await toggleReveal();
@@ -1382,6 +1448,10 @@ async function refreshLibrary() {
   showSelection();
   el("library-empty").hidden = !!libraryRows.length;
   if (!libraryRows.length) showLibraryEmpty(query);
+  if (libraryBatchResult?.listFailed) {
+    libraryBatchResult.listFailed = false;
+    showLibraryBatchStatus();
+  }
 }
 
 function libraryRow(entry, goal) {
@@ -1492,7 +1562,10 @@ function showLibraryEmpty({query, filter}, failed = false) {
   if (failed) {
     set("无法加载词库", "搜索和筛选条件已保留。", "重试", () => {
       el("search").focus();
-      runSearch();
+      el("library-empty").hidden = true;
+      setLibrarySearchPending(true);
+      showSelection();
+      refreshLibrary().catch(showError);
     });
   } else if (search) {
     set(trash ? "回收站中没有匹配的单词" : "没有匹配的单词", "可以换个关键词，或清除搜索后再看。", "清除搜索", clearQuery);
@@ -1516,9 +1589,16 @@ function clearLibraryResults() {
   el("results").textContent = "";
 }
 
+function showLibraryBatchStatus() {
+  const result = libraryBatchResult;
+  message("library-batch-status", result ? result.done +
+    (result.listFailed ? "词库暂未刷新，请重试加载，无需再次操作。" : "") +
+    (result.stateFailed ? "复习状态暂未刷新，无需再次操作。" : "") : "");
+}
+
 function clearLibraryBatchStatus() {
-  libraryBatchResult++;
-  message("library-batch-status");
+  libraryBatchResult = undefined;
+  showLibraryBatchStatus();
 }
 
 function runSearch() {
@@ -1537,6 +1617,7 @@ function runSearch() {
 }
 
 function ask(title, text, label, perform, danger = false, words = [], relearn) {
+  if (actionDialog.open) return;
   confirmation = perform;
   el("action-title").textContent = title;
   el("action-text").textContent = text;
@@ -1555,20 +1636,25 @@ function ask(title, text, label, perform, danger = false, words = [], relearn) {
     el("reset-plan-count").textContent = `连对 ${relearn.dailyGoal} 次`;
   }
   message("action-status");
-  el("action-dialog").showModal();
+  actionDialog.showModal();
 }
 
 async function confirmAction(event) {
   event.preventDefault();
   const confirm = el("action-confirm");
-  if (confirm.disabled) return;
-  const cancel = el("action-dialog").querySelector("[data-close]");
-  confirm.disabled = cancel.disabled = true;
+  if (confirm.disabled || !actionDialog.open || !confirmation) return;
+  const cancel = actionDialog.querySelector("[data-close]");
+  const choices = el("reset-first-day");
+  confirm.disabled = cancel.disabled = choices.disabled = true;
+  message("action-status");
   try {
     await confirmation();
-    el("action-dialog").close();
+    actionDialog.close();
   } catch (error) { message("action-status", error.message); }
-  finally { confirm.disabled = cancel.disabled = false; }
+  finally {
+    confirm.disabled = cancel.disabled = choices.disabled = false;
+    if (actionDialog.open) confirm.focus({preventScroll: true});
+  }
 }
 
 async function batchAction(action, items, words) {
@@ -1588,12 +1674,15 @@ async function batchAction(action, items, words) {
     if (view !== "library" || !state) return;
   }
   clearLibraryBatchStatus();
-  const intent = libraryBatchResult;
   ask(`${label} · ${words.length} 个单词`, explain, label, async () => {
     const request = resetting ? {...items, firstDay: el("reset-once").checked ? "once" : "plan"} : items;
     const {count} = await api("/api/batch/" + action, request);
+    if (resetting && count && state) {
+      state = {...state, settings: {...state.settings, relearnDefaultOnce: request.firstDay === "once"}};
+    }
     const done = count ? `已处理 ${count} 个单词：${label}。` : "没有词条需要变更。";
-    message("library-batch-status", done);
+    const result = libraryBatchResult = {done};
+    showLibraryBatchStatus();
     setLibrarySearchPending(true);
     setSelectionMode(false);
     showSelection();
@@ -1602,12 +1691,14 @@ async function batchAction(action, items, words) {
     const listUpdate = refreshLibrary();
     const stateUpdate = refreshState();
     listUpdate.catch(() => {
-      if (intent === libraryBatchResult) message("library-batch-status", done + "词库暂未刷新，请重试加载，无需再次操作。");
+      if (result !== libraryBatchResult) return;
+      result.listFailed = true;
+      showLibraryBatchStatus();
     });
     stateUpdate.catch(() => {
-      if (intent === libraryBatchResult && el("library-batch-status").textContent === done) {
-        message("library-batch-status", done + "复习状态暂未刷新，无需再次操作。");
-      }
+      if (result !== libraryBatchResult) return;
+      result.stateFailed = true;
+      showLibraryBatchStatus();
     });
   }, action === "remove" || resetting, words, resetting ? state.settings : undefined);
 }
@@ -1653,8 +1744,13 @@ async function openHistory(entry) {
 }
 
 async function openEditor(key) {
+  const intent = viewRequest;
+  const current = view === "review" ? practice || state?.current : undefined;
   closeWordPreview();
-  editing = await api("/api/card/" + keyPath(key));
+  const card = await api("/api/card/" + keyPath(key));
+  if (intent !== viewRequest || document.querySelector("dialog[open]") ||
+      (current && (busy || swiping || !sameCard(current, practice || state?.current)))) return;
+  editing = card;
   el("edit-title").textContent = "编辑 " + editing.word;
   for (const field of editFields) el("edit-" + field).value = editing[field] || "";
   el("edit-raw-etymology").hidden = !editing.rawEtymology;
@@ -1738,13 +1834,15 @@ async function submitWords(event) {
   event.preventDefault();
   if (wordFileReading || importPreviewPending) return;
   const input = el("add-input");
+  const viewIntent = viewRequest;
   const intent = wordFileRequest;
   const payload = {text: input.value, format: wordFileFormat};
+  const current = () => view === "add" && viewIntent === viewRequest && intent === wordFileRequest && payload.text === input.value;
   importPreviewPending = true;
   updateImportSubmit();
   try {
     const plan = await api("/api/import-preview", payload);
-    if (intent !== wordFileRequest || payload.text !== input.value) return;
+    if (!current()) return;
     const numbers = `解析 ${plan.total} 项 · 新增 ${plan.new} · 重置 ${plan.reset} · 批内重复 ${plan.duplicates} · 无效 ${plan.invalid.length}`;
     if (!plan.new && !plan.reset) {
       message("import-status", numbers + (plan.invalid.length ? "\n请检查：" + plan.invalid.slice(0, 8).join("、") : ""));
@@ -1755,7 +1853,7 @@ async function submitWords(event) {
       "复习进度清零；本次填入的词条资料覆盖旧值，空项保留旧值。更换例句但未提供译文时，不沿用旧译文。个人备注和学习历史保留。");
     if (plan.invalid.length) parts.push("将跳过无效项：" + plan.invalid.slice(0, 8).join("、"));
     ask("确认批量导入", parts.join("\n"), "确认导入", async () => {
-      if (intent !== wordFileRequest || payload.text !== input.value) throw new Error("词表已变化，请重新预览。");
+      if (!current()) throw new Error("词表已变化，请重新预览。");
       const result = await api("/api/import", {...payload, token: plan.token});
       imported = result.keys;
       if (intent === wordFileRequest && input.value === payload.text) {
@@ -1769,16 +1867,16 @@ async function submitWords(event) {
       // The write has committed. Refreshes must not keep the write dialog
       // open or offer to submit the same batch again.
       const completedIntent = wordFileRequest;
-      Promise.allSettled([updateImportStatus(), refreshState()]).then(results => {
+      const reportRefreshFailure = () => {
         if (imported !== result.keys || wordFileRequest !== completedIntent ||
             el("import-status").textContent !== done) return;
-        if (results.some(result => result.status === "rejected")) {
-          message("import-status", done + "部分信息暂未刷新，可切换页面查看，无需重新导入。");
-        }
-      });
+        message("import-status", done + "部分信息暂未刷新，可切换页面查看，无需重新导入。");
+      };
+      updateImportStatus().catch(reportRefreshFailure);
+      refreshState().catch(reportRefreshFailure);
     });
   } catch (error) {
-    if (intent === wordFileRequest) message("import-status", error.message);
+    if (current()) message("import-status", error.message);
   }
   finally {
     importPreviewPending = false;
@@ -1928,6 +2026,7 @@ function commitExamDate() {
 }
 
 function selectSettingsTab(active) {
+  if (active.id !== "settings-data-tab" && !el("settings-data").hidden) dataFileRequest++;
   for (const tab of settingsTabs) {
     const selected = tab === active;
     tab.setAttribute("aria-selected", String(selected));
@@ -1939,7 +2038,7 @@ function selectSettingsTab(active) {
 async function openSettings(intent) {
   await flushNote();
   if (!state) await refreshState(intent);
-  if (intent !== viewRequest) return;
+  if (intent !== viewRequest || !state) return;
   const prefs = state.settings;
   settingsDraft = {...prefs};
   settingsSaved = {...prefs};
@@ -2037,7 +2136,7 @@ function hasSettingChanges() {
 
 async function flushSettings(background = false) {
   while (settingsJob) await settingsJob;
-  if (!hasSettingChanges()) return;
+  if (restoreWriting || !hasSettingChanges()) return;
   const snapshot = {...settingsDraft};
   const job = (async () => {
     const next = await api("/api/settings", snapshot, {keepalive: background});
@@ -2061,12 +2160,14 @@ async function reloadRestoredView() {
   const timeout = setTimeout(() => abort.abort(), 8000);
   try {
     const next = await api("/api/state", undefined, {signal: abort.signal});
+    studying = Boolean(next.waitingForNext);
     applyState(next, true);
     await displayView("review", {intent: viewRequest});
     restoringView = false;
     navigation.inert = el("settings-view").inert = el("review-view").inert = false;
     message("restore-result-text", "学习数据已保存，已载入新的学习进度。");
     el("review-view").focus({preventScroll: true});
+    resumeWaiting({animate: false}).catch(showError);
   } catch {
     message("restore-result-text", "学习数据已保存，但页面暂未能载入。请重试加载，无需再次导入或恢复。");
     retry.hidden = false;
@@ -2086,6 +2187,7 @@ function showRestored() {
   practice = undefined;
   state = undefined;
   clearAnswer();
+  showError();
   clearLibraryBatchStatus();
   clearLibraryResults();
   setLibrarySearchPending(false);
@@ -2099,10 +2201,14 @@ function showRestored() {
 }
 
 async function commitRestore(path, data) {
-  // Do not let an old settings write land after the new database is restored.
-  await flushSettings();
-  await api(path, data);
-  showRestored();
+  restoreWriting = true;
+  try {
+    // A submitted write must finish before replacement. Unsubmitted settings
+    // will be replaced with the settings from the backup.
+    await settingsJob?.catch(() => {});
+    await api(path, data);
+    showRestored();
+  } finally { restoreWriting = false; }
 }
 
 el("retry-restored-view").onclick = reloadRestoredView;
@@ -2135,10 +2241,16 @@ async function refreshRecovery(intent) {
   if (isViewDestination("settings", intent)) el("transfer-recovery").hidden = !data.available;
 }
 
+function currentDataFile(intent, request) {
+  return intent === viewRequest && request === dataFileRequest && view === "settings" &&
+    !el("settings-data").hidden && !restoringView && !actionDialog.open;
+}
+
 async function pickTransfer(kind) {
   const opening = kind === "import";
   message("settings-status");
   if (window.WordReviewFiles) {
+    if (opening) nativeTransferIntent = {intent: viewRequest, request: ++dataFileRequest};
     window.WordReviewFiles.pickFile(kind, "");
     return;
   }
@@ -2148,12 +2260,16 @@ async function pickTransfer(kind) {
     return;
   }
   const trigger = el("transfer-" + kind);
+  const intent = viewRequest;
+  const fileRequest = opening ? ++dataFileRequest : dataFileRequest;
   trigger.disabled = true;
   try {
     const path = opening ? "open" : kind === "recovery" ? "recovery" : "save";
     const data = await api("/api/transfer/windows/" + path, {});
-    if (opening && !data.cancelled) showTransferPreview(data);
-  } catch (error) { message("settings-status", error.message); }
+    if (opening && !data.cancelled && currentDataFile(intent, fileRequest)) showTransferPreview(data);
+  } catch (error) {
+    if (!opening || currentDataFile(intent, fileRequest)) message("settings-status", error.message);
+  }
   finally { trigger.disabled = false; }
 }
 
@@ -2186,6 +2302,11 @@ if (mobile) {
   };
   window.wordReviewFileResult = (kind, data, error) => {
     const target = kind === "template" ? "csv-template-status" : kind === "csv" ? "error" : "settings-status";
+    if (kind === "import" && nativeTransferIntent) {
+      const {intent, request} = nativeTransferIntent;
+      nativeTransferIntent = undefined;
+      if (!currentDataFile(intent, request)) return;
+    }
     if (error) {
       message(target, error);
       return;
@@ -2213,29 +2334,40 @@ if (mobile) {
 async function readTransferFile(event) {
   const file = event.target.files[0];
   event.target.value = "";
-  if (!file) return;
+  const trigger = el("transfer-import");
+  if (!file || trigger.disabled) return;
+  const intent = viewRequest;
+  const fileRequest = ++dataFileRequest;
+  trigger.disabled = true;
   try {
     const data = await api("/api/transfer/preview", undefined, {
       method: "POST", headers: {"Content-Type": "application/json"}, body: file,
     });
-    if (view === "settings") showTransferPreview(data);
-  } catch (error) { message("settings-status", error.message); }
+    if (currentDataFile(intent, fileRequest)) showTransferPreview(data);
+  } catch (error) {
+    if (currentDataFile(intent, fileRequest)) message("settings-status", error.message);
+  } finally { trigger.disabled = false; }
 }
 
 async function restoreFile(event) {
   const file = event.target.files[0];
   event.target.value = "";
   if (!file) return;
+  const intent = viewRequest;
+  const fileRequest = ++dataFileRequest;
   try {
     if (file.size > 124 << 20) throw new Error("备份文件过大。");
     const backup = JSON.parse(await file.text());
     if (backup?.format === "wordreview.learning-state") {
       throw new Error("这是跨设备学习数据，请使用「导入数据」。");
     }
+    if (!currentDataFile(intent, fileRequest)) return;
     ask("覆盖当前词库？", "恢复会替换现有词条、备注、学习历史和设置。程序会先在本地自动保存一份恢复前备份。", "确认覆盖", async () => {
       await commitRestore("/api/restore", backup);
     }, true);
-  } catch (error) { message("settings-status", error instanceof SyntaxError ? "这个文件不是有效的 JSON 备份。" : error.message); }
+  } catch (error) {
+    if (currentDataFile(intent, fileRequest)) message("settings-status", error instanceof SyntaxError ? "这个文件不是有效的 JSON 备份。" : error.message);
+  }
 }
 
 async function refreshStorage() {
@@ -2481,27 +2613,48 @@ if (mobile) {
   updateEditing();
 }
 
-if (mobile) {
-  for (const id of ["pass-today", "master-word"]) {
-    const button = el(id);
-    let pressed;
-    const clearPress = event => {
-      if (pressed?.id !== event.pointerId) return;
-      pressed = undefined;
+for (const id of ["pass-today", "master-word"]) {
+  const button = el(id);
+  let pressed, cancelClick;
+  const moved = event => Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 10;
+  const clearPress = event => {
+    if (pressed?.id !== event.pointerId) return;
+    // A touch target can keep implicit pointer capture after the finger leaves it.
+    cancelClick = event.type !== "pointerup" || pressed.intent !== viewRequest || !sameReview(pressed) ||
+      (pressed.touch && (pressed.cancelled || moved(event) ||
+        !button.contains(document.elementFromPoint(event.clientX, event.clientY))));
+    const activateTouch = pressed.touch && !cancelClick;
+    pressed = undefined;
+    button.removeAttribute("data-pressed");
+    if (activateTouch) {
+      // Use the validated release even if the WebView suppresses its click after a swipe.
+      cancelClick = true;
+      button.click();
+    }
+  };
+  button.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0 || button.disabled || !state?.current) return;
+    cancelClick = false;
+    pressed = {id: event.pointerId, touch: event.pointerType === "touch", x: event.clientX, y: event.clientY,
+      intent: viewRequest, card: state.current, date: state.date, waiting: Boolean(state.waitingForNext)};
+    if (pressed.touch) button.setAttribute("data-pressed", "");
+  });
+  button.addEventListener("pointermove", event => {
+    if (pressed?.id === event.pointerId && pressed.touch && moved(event)) {
+      pressed.cancelled = true;
       button.removeAttribute("data-pressed");
-    };
-    button.addEventListener("pointerdown", event => {
-      if (event.pointerType !== "touch" || !event.isPrimary || button.disabled) return;
-      pressed = {id: event.pointerId, x: event.clientX, y: event.clientY};
-      button.setAttribute("data-pressed", "");
-    });
-    button.addEventListener("pointermove", event => {
-      if (pressed?.id === event.pointerId && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 10) {
-        clearPress(event);
-      }
-    });
-    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) button.addEventListener(type, clearPress);
-  }
+    }
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) button.addEventListener(type, clearPress);
+  button.addEventListener("click", event => {
+    if (cancelClick && event.detail) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+}
+
+if (mobile) {
   let drag;
   let frame;
   let suppressClickUntil = 0;
@@ -2511,16 +2664,30 @@ if (mobile) {
     !document.activeElement?.matches(editingTarget) &&
     !document.querySelector("dialog[open]") && !controls.isOpen() && !window.getSelection()?.toString();
   const canRevealBySwipe = () => shell.hasAttribute("data-swipe-reveal");
-  const stillOnCard = () => drag.intent === viewRequest && sameReview(drag);
+  const stillOnCard = () => drag.intent === viewRequest && drag.content === reviewSlideContent() && sameReview(drag);
   const offsetFor = (action, dx, dy) => action === "reveal" ? Math.max(0, dy)
     : action === "undo" ? Math.max(0, dx) : Math.min(0, dx);
+  const slideOffset = (content, offset) => {
+    // Preserve a readable portion of the card while a long swipe awaits a save.
+    const limit = content.clientWidth * .25;
+    return limit ? limit * Math.tanh(offset / limit) : 0;
+  };
+
+  function placeSwipeCue(action) {
+    swipeCue.dataset.gesture = action;
+    const card = reviewFrame.getBoundingClientRect();
+    const toolbar = el("review-toolbar").getBoundingClientRect();
+    const top = Math.max(shell.getBoundingClientRect().top, toolbar.bottom) - card.top;
+    const maxOffset = Math.max(0, card.height - swipeCue.offsetHeight - 28);
+    swipeCue.style.setProperty("--swipe-cue-offset", `${Math.max(0, Math.min(top, maxOffset))}px`);
+  }
 
   function cancelDrag() {
     if (!drag) return;
     cancelAnimationFrame(frame);
-    const x = drag.action === "reveal" ? 0 : drag.offset;
+    const {offset, content} = drag;
     drag = undefined;
-    returnReviewSwipe(x);
+    returnReviewSwipe(offset, content);
   }
 
   document.addEventListener("click", event => {
@@ -2535,12 +2702,15 @@ if (mobile) {
     if (!event.isPrimary) { cancelDrag(); return; }
     suppressClickUntil = 0;
     if (drag || !canSwipe() || !shell.contains(event.target) || event.target.closest(independentControl)) return;
+    const content = reviewSlideContent();
+    if (!content) return;
     const reveal = canRevealBySwipe();
     const forward = !practice && swipeContent.contains(event.target) && event.clientX >= 24 &&
       innerWidth - event.clientX >= 24 && canAdvanceReview();
     const undo = !practice && state.canUndo;
     if (!forward && !undo && !reveal) return;
-    drag = {id: event.pointerId, x: event.clientX, y: event.clientY, offset: 0,
+    drag = {id: event.pointerId, x: event.clientX, y: event.clientY, offset: 0, content,
+      tapReveal: revealButton.contains(event.target),
       forward, undo, reveal, card: practice || state.current, date: state.date,
       waiting: Boolean(state.waitingForNext), intent: viewRequest};
   });
@@ -2568,15 +2738,17 @@ if (mobile) {
         if (y > 10 && y >= x && (!drag.reveal || dy < 0)) cancelDrag();
         return;
       }
-      swipeCue.dataset.gesture = drag.action;
+      cancelReviewReturn();
+      placeSwipeCue(drag.action);
       document.body.setPointerCapture(event.pointerId);
     }
     suppressClickUntil = performance.now() + 350;
-    drag.offset = offsetFor(drag.action, dx, dy);
+    const distance = offsetFor(drag.action, dx, dy);
+    drag.offset = drag.action === "reveal" ? 0 : slideOffset(drag.content, distance);
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      if (drag.action !== "reveal") swipeContent.style.transform = `translate3d(${drag.offset}px,0,0)`;
-      swipeCue.style.opacity = Math.min(1, Math.abs(drag.offset) / drag.threshold);
+      if (drag.action !== "reveal") drag.content.style.transform = `translate3d(${drag.offset}px,0,0)`;
+      swipeCue.style.opacity = Math.min(1, Math.abs(distance) / drag.threshold);
     });
   });
   document.addEventListener("pointercancel", event => { if (drag?.id === event.pointerId) cancelDrag(); });
@@ -2587,21 +2759,33 @@ if (mobile) {
   document.addEventListener("selectionchange", () => { if (window.getSelection()?.toString()) cancelDrag(); });
   document.addEventListener("pointerup", async event => {
     if (drag?.id !== event.pointerId) return;
-    const {action, threshold} = drag;
+    const {action, threshold, content} = drag;
     if (action) suppressClickUntil = performance.now() + 350;
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
-    const offset = offsetFor(action, dx, dy);
-    if (!action || Math.abs(offset) < threshold || !canSwipe() || !stillOnCard()) { cancelDrag(); return; }
+    if (!action) {
+      const tap = drag.tapReveal && Math.hypot(dx, dy) <= 10 && canSwipe() && stillOnCard() &&
+        revealButton.contains(document.elementFromPoint(event.clientX, event.clientY));
+      cancelDrag();
+      if (tap) {
+        suppressClickUntil = performance.now() + 350;
+        revealButton.click();
+      }
+      return;
+    }
+    const distance = offsetFor(action, dx, dy);
+    const onAxis = action === "reveal" ? dy >= Math.abs(dx) * 1.35 : Math.abs(dx) >= Math.abs(dy) * 1.4;
+    if (!onAxis || Math.abs(distance) < threshold || !canSwipe() || !stillOnCard()) { cancelDrag(); return; }
     if (action === "reveal") {
       cancelDrag();
-      if (canRevealBySwipe() && dy >= Math.abs(dx) * 1.35) await toggleReveal();
+      if (canRevealBySwipe()) await toggleReveal();
       return;
     }
     const reversing = action === "undo";
     if (reversing ? !state.canUndo : !canAdvanceReview()) { cancelDrag(); return; }
     drag = undefined;
     cancelAnimationFrame(frame);
+    const offset = slideOffset(content, distance);
     if (reversing) await requestUndo({offset});
     else await slideReview({offset});
   });
@@ -2841,7 +3025,8 @@ el("use-raw-etymology").onclick = () => {
   custom.focus();
 };
 el("action-form").onsubmit = confirmAction;
-el("action-dialog").addEventListener("cancel", event => {
+actionDialog.addEventListener("close", () => { if (!actionDialog.open) confirmation = undefined; });
+actionDialog.addEventListener("cancel", event => {
   if (el("action-confirm").disabled) event.preventDefault();
 });
 el("add-form").onsubmit = submitWords;

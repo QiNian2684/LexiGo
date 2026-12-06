@@ -283,10 +283,10 @@ body:not(.platform-android) .swipe-cue { display: none; }
   width: 100%; height: 100%;
   pointer-events: none;
 }
-.review-frame { overflow: clip; overflow-anchor: none; }
+.review-frame { position: relative; overflow: clip; overflow-anchor: none; }
 #review-view:focus { outline: none; }
 .review-frame:has(.review-card:not([hidden])) { box-shadow: var(--shadow); }
-.review-frame[data-flipping] :is(.swipe-content, #review-empty) { opacity: 0; }
+.review-frame[data-flipping] :is(.swipe-content, #review-start, #review-empty) { opacity: 0; }
 .card-front {
   position: relative;
   display: grid;
@@ -296,19 +296,23 @@ body:not(.platform-android) .swipe-cue { display: none; }
   padding: clamp(2rem, 4.5vw, 3.85rem) clamp(1.1rem, 4.1vw, 3rem) 1.65rem;
 }
 #review-view { --review-back-sheet: color-mix(in srgb, var(--surface) 54%, var(--canvas)); }
-.card-direct-actions {
+.review-toolbar {
   position: sticky;
   inset-block-start: .3rem;
   z-index: 3;
+  overflow-anchor: none;
+}
+#review-error { margin: 0 0 .35rem; }
+.card-direct-actions {
   display: flex;
   gap: .36rem;
+  min-block-size: 3.2rem;
   padding: .18rem .32rem .24rem;
   border-radius: var(--radius-panel) var(--radius-panel) 0 0;
   background: var(--review-back-sheet);
-  overflow-anchor: none;
 }
 /* The rear sheet continues behind the front card's rounded top corners. */
-.card-direct-actions:not([hidden]) + .review-sheet-front {
+.review-toolbar:has(.card-direct-actions:not([hidden])) + .review-sheet-front {
   background: linear-gradient(var(--review-back-sheet) var(--radius-panel), transparent var(--radius-panel));
 }
 .card-direct-actions .button {
@@ -321,15 +325,23 @@ body:not(.platform-android) .swipe-cue { display: none; }
   gap: .32rem;
   text-wrap: balance;
 }
-.card-direct-actions .button:not(:disabled):hover { background: var(--hover); }
-.card-direct-actions .button:not(:disabled):is(:active, [data-pressed]) {
+@media (hover: hover) {
+  .card-direct-actions .button:not(:disabled):hover { background: var(--hover); }
+}
+body:not(.platform-android) .card-direct-actions .button:not(:disabled):active,
+.card-direct-actions .button:not(:disabled)[data-pressed] {
   background: var(--pressed);
   transition-duration: 0ms;
 }
 @media (prefers-reduced-motion: no-preference) {
   .card-direct-actions .button:not(:disabled)[data-pressed] { transform: scale(.975); }
+  .platform-android .card-direct-actions .button:not(:disabled):active:not([data-pressed]) { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-direct-actions .button { transition: none; }
 }
 .card-direct-actions .icon { flex: none; width: .94rem; height: .94rem; }
+.card-direct-actions .button > span { min-inline-size: 0; overflow-wrap: anywhere; }
 .card-direct-actions:has(> button[hidden]) { padding: 0; }
 .card-direct-actions:has(> button[hidden]) > .button {
   border-radius: var(--radius-panel) var(--radius-panel) 0 0;

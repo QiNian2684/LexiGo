@@ -47,22 +47,25 @@
           <progress id="day-meter" value="0" max="1" aria-label="今日复习进度"></progress>
         </div>
       </header>
-      <section id="review-start" class="card empty-state start-state" hidden>
+      <div class="review-toolbar" id="review-toolbar">
+        <p class="notice error" id="review-error" role="alert" hidden></p>
+        <div class="card-direct-actions" id="card-direct-actions" role="group" aria-label="当前单词快捷操作" hidden>
+          <button class="button" type="button" id="pass-today" title="直接完成这个词当天的任务">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg><span>完成今天</span>
+          </button>
+          <button class="button" type="button" id="master-word" title="将此词标为已掌握，结束普通复习" hidden>
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#check"/></svg><span>标为已掌握</span>
+          </button>
+        </div>
+      </div>
+      <div class="review-sheet-front">
+      <div class="card review-frame" id="review-frame">
+      <section id="review-start" class="empty-state start-state" hidden>
         <div class="state-symbol"><svg class="icon" aria-hidden="true"><use href="/icons.svg#review"/></svg></div>
         <h2>今天准备复习的单词</h2>
         <p id="start-summary"></p>
         <button class="button primary" type="button" id="start-review">开始复习<svg class="icon" aria-hidden="true"><use href="/icons.svg#right"/></svg></button>
       </section>
-      <div class="card-direct-actions" id="card-direct-actions" role="group" aria-label="当前单词快捷操作" hidden>
-        <button class="button" type="button" id="pass-today" title="直接完成这个词当天的任务">
-          <svg class="icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg><span>完成今天</span>
-        </button>
-        <button class="button" type="button" id="master-word" title="将此词标为已掌握，结束普通复习" hidden>
-          <svg class="icon" aria-hidden="true"><use href="/icons.svg#check"/></svg><span>标为已掌握</span>
-        </button>
-      </div>
-      <div class="review-sheet-front">
-      <div class="card review-frame" id="review-frame">
       <article class="review-card" id="flashcard" hidden>
         <div class="swipe-content" id="swipe-content"><div class="card-front">
           <h2 class="english-word" id="word" lang="en"></h2>
@@ -90,7 +93,6 @@
           </div>
         </div>
         </div>
-        <div class="swipe-cue" id="swipe-cue" aria-hidden="true"><svg class="icon"><use id="swipe-icon" href="/icons.svg#check"/></svg><span id="swipe-label">记住了</span></div>
         <div class="vote-dock" id="vote-dock" hidden>
           <div class="card-actions" id="vote-actions" inert>
             <button class="button outline" id="forgot" type="button"><span id="forgot-label">没记住</span> <kbd id="forgot-key">1</kbd></button>
@@ -104,6 +106,7 @@
         <p id="empty-text" hidden></p>
         <button class="button primary" type="button" id="empty-action" hidden></button>
       </article>
+      <div class="swipe-cue" id="swipe-cue" aria-hidden="true"><svg class="icon"><use id="swipe-icon" href="/icons.svg#check"/></svg><span id="swipe-label">记住了</span></div>
       </div>
       </div>
       <div class="session-tools" id="session-tools" hidden>
