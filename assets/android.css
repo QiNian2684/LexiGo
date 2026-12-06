@@ -112,6 +112,13 @@ body.platform-android {
   color: var(--accent); background: var(--accent-soft); border-radius: var(--radius-small);
   font-size: .84rem; pointer-events: none;
 }
+.platform-android .swipe-cue[data-gesture="reveal"] {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+}
+.platform-android .swipe-cue[data-gesture="forward"] { left: auto; right: .8rem; }
 .platform-android .vote-dock {
   grid-area: 2 / 1;
   z-index: 19;

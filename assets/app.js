@@ -616,7 +616,7 @@ async function nextCard(beforeSwap) {
   try {
     await flushNote();
     const result = await api("/api/review/next", {order: state.current.order});
-    if (beforeSwap) await beforeSwap;
+    if (beforeSwap) await beforeSwap();
     showError();
     applyState(result, true);
     pageScroller().scrollTo({top: 0});
@@ -659,7 +659,7 @@ async function vote(remembered, {beforeSwap, purpose} = {}) {
       key: current.key, reviews: current.reviews, order: current.order, date, remembered, stay: !remembered,
       passToday: purpose === "day", masterWord: purpose === "master",
     });
-    if (beforeSwap) await beforeSwap;
+    if (beforeSwap) await beforeSwap();
     applyState(result, remembered);
     if (remembered) pageScroller().scrollTo({top: 0});
     completed = result.taskCompleted && result.date === date &&
@@ -704,9 +704,11 @@ async function undo(beforeSwap, result) {
     if (!beforeSwap && (result.date !== date || result.current?.key !== current?.key)) return result;
     if (beforeSwap && result.current && (studying || result.waitingForNext)) {
       cardRequest = api("/api/card/" + keyPath(result.current.key));
-      cardRequest.catch(() => {}); // toggleReveal reports an error when the card is shown.
+      // Keep the old card visible while the restored answer is being prepared.
+      // toggleReveal will report a failed read after the restored word appears.
+      await cardRequest.catch(() => {});
     }
-    if (beforeSwap) await beforeSwap;
+    if (beforeSwap) await beforeSwap();
     if (beforeSwap && result.current && studying) revealAfterUndo = !result.waitingForNext;
     applyState(result, Boolean(beforeSwap));
     if (beforeSwap) pageScroller().scrollTo({top: 0});
@@ -802,36 +804,42 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
   const distance = exitTiming && !reviewFrame.hidden ? oldContent.clientWidth : 0;
   const interruptedAnswer = answerAnimation;
   let barTarget = mobile && voteBarVisible;
-  let outgoing, incoming, resize, frameMotion, barMotion, completed;
+  let outgoing, incoming, resize, frameMotion, barMotion, completed, returnOffset;
   swiping = true;
+  reviewFrame.setAttribute("aria-busy", "true");
   if (mobile) voteActions.inert = true;
   updateReviewControls();
-  try {
-    if (distance) {
-      const from = reviewFrame.getBoundingClientRect().height;
-      const forecast = reversing || flashcard.hidden
-        ? from
-        : Math.min(from, reviewFrameHeight(cardFront) + closedAnswerHeight());
-      const duration = exitTiming.options.duration + entryTiming.options.duration;
+  const beforeSwap = async () => {
+    if (!distance || reducedMotion.matches) return;
+    const from = reviewFrame.getBoundingClientRect().height;
+    const forecast = reversing || flashcard.hidden
+      ? from
+      : Math.min(from, reviewFrameHeight(cardFront) + closedAnswerHeight());
+    const duration = exitTiming.options.duration + entryTiming.options.duration;
+    if (interruptedAnswer === answerAnimation) {
       for (const animation of interruptedAnswer || []) animation.pause();
-      reviewFrame.setAttribute("data-flipping", "");
-      const exit = direction * Math.max(distance, Math.abs(offset) + 24);
-      outgoing = playReviewMotion(oldContent, [
-        {transform: `translateX(${offset}px)`, opacity: 1},
-        {transform: `translateX(${exit}px)`, opacity: 0},
-      ], exitTiming);
-      // The outside edge keeps moving while the new content is swapped in.
-      resize = startReviewResize(from, forecast, duration, exitTiming);
-      frameMotion = resize.animation;
-      if (!reversing && barTarget) {
-        barTarget = false;
-        const position = voteBarAnimation ? currentMotionFrame(voteActions) : barRaised;
-        barMotion = moveVoteBar(position, barLowered, exitTiming, {duration, easing: frameEase(2)});
-      }
     }
-    // The response and old content's exit run together. The frame and dock
-    // span the whole flip and don't have to stop at the content handoff.
-    const beforeSwap = outgoing?.finished.catch(() => {}) || Promise.resolve();
+    reviewFrame.setAttribute("data-flipping", "");
+    const exit = direction * Math.max(distance, Math.abs(offset) + 24);
+    outgoing = playReviewMotion(oldContent, [
+      {transform: `translateX(${offset}px)`, opacity: 1},
+      {transform: `translateX(${exit}px)`, opacity: 0},
+    ], exitTiming);
+    // The outside edge keeps moving while the new content is swapped in.
+    resize = startReviewResize(from, forecast, duration, exitTiming);
+    frameMotion = resize.animation;
+    if (!reversing && barTarget) {
+      barTarget = false;
+      const position = voteBarAnimation ? currentMotionFrame(voteActions) : barRaised;
+      barMotion = moveVoteBar(position, barLowered, exitTiming, {duration, easing: frameEase(2)});
+    }
+    await outgoing.finished.catch(() => {});
+  };
+  try {
+    // Hold the still-readable card at the user's release point until the
+    // write succeeds. Otherwise the outgoing animation could leave a blank
+    // card while local storage is busy, or slide away an unsaved answer.
+    if (offset && exitTiming) swipeContent.style.transform = `translateX(${offset}px)`;
     if (reversing) await undo(beforeSwap, undoResult);
     else if (waiting) await nextCard(beforeSwap);
     else completed = await vote(true, {beforeSwap, purpose});
@@ -839,7 +847,8 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     const changed = !sameReview({card, date, waiting});
     const barVisible = wantsVoteBar();
     const incomingTarget = !flashcard.hidden ? swipeContent : !emptyPanel.hidden ? emptyPanel : null;
-    if (incomingTarget && entryTiming && !reducedMotion.matches) {
+    if (!outgoing && !changed && entryTiming && !reducedMotion.matches) returnOffset = offset;
+    if (outgoing && incomingTarget && entryTiming && !reducedMotion.matches) {
       const start = !changed ? currentMotionFrame(incomingTarget) : {
         transform: incomingTarget === emptyPanel ? "translateY(6px)" : `translateX(${-direction * 24}px)`,
         opacity: .55,
@@ -862,6 +871,7 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     incoming?.cancel();
     frameMotion?.cancel();
     reviewFrame.removeAttribute("data-flipping");
+    reviewFrame.removeAttribute("aria-busy");
     resetReviewSlide();
     swiping = false;
     if (interruptedAnswer === answerAnimation) {
@@ -869,6 +879,7 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     }
     settleVoteBar(wantsVoteBar());
     updateReviewControls();
+    if (returnOffset) returnReviewSwipe(returnOffset);
   }
   if (completed && view === "review") window.WordReviewCelebrate(emptyPanel);
 }
@@ -2471,6 +2482,26 @@ if (mobile) {
 }
 
 if (mobile) {
+  for (const id of ["pass-today", "master-word"]) {
+    const button = el(id);
+    let pressed;
+    const clearPress = event => {
+      if (pressed?.id !== event.pointerId) return;
+      pressed = undefined;
+      button.removeAttribute("data-pressed");
+    };
+    button.addEventListener("pointerdown", event => {
+      if (event.pointerType !== "touch" || !event.isPrimary || button.disabled) return;
+      pressed = {id: event.pointerId, x: event.clientX, y: event.clientY};
+      button.setAttribute("data-pressed", "");
+    });
+    button.addEventListener("pointermove", event => {
+      if (pressed?.id === event.pointerId && Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 10) {
+        clearPress(event);
+      }
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) button.addEventListener(type, clearPress);
+  }
   let drag;
   let frame;
   let suppressClickUntil = 0;
@@ -2537,6 +2568,7 @@ if (mobile) {
         if (y > 10 && y >= x && (!drag.reveal || dy < 0)) cancelDrag();
         return;
       }
+      swipeCue.dataset.gesture = drag.action;
       document.body.setPointerCapture(event.pointerId);
     }
     suppressClickUntil = performance.now() + 350;
