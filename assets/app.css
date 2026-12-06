@@ -295,15 +295,29 @@ body:not(.platform-android) .swipe-cue { display: none; }
   min-height: 16rem;
   padding: clamp(2rem, 4.5vw, 3.85rem) clamp(1.1rem, 4.1vw, 3rem) 1.65rem;
 }
-.card-front:has(.card-direct-actions:not([hidden])) { padding-block-start: max(clamp(2rem, 4.5vw, 3.85rem), 3.9rem); }
 .card-direct-actions {
-  position: absolute; inset: .55rem .65rem auto;
-  display: flex; justify-content: flex-end; gap: .28rem;
+  display: flex;
+  gap: .36rem;
+  margin-block-start: .55rem;
+  padding: .24rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--inset);
+  overflow-anchor: none;
 }
-.card-direct-actions .quiet {
-  padding-inline: .5rem; color: var(--accent); font-size: .83rem;
-  white-space: nowrap;
+.card-direct-actions .button {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  min-block-size: 2.75rem;
+  padding: .42rem .48rem;
+  border-radius: 999px;
+  font-size: .875rem;
+  gap: .32rem;
+  text-wrap: balance;
 }
+.card-direct-actions .icon { flex: none; width: .94rem; height: .94rem; }
+.card-direct-actions:has(> button[hidden]) { padding: 0; }
+.card-direct-actions:has(> button[hidden]) > .button { border-color: transparent; }
 .english-word {
   max-width: 100%;
   margin: 0;

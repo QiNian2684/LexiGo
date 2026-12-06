@@ -56,10 +56,6 @@
       <div class="card review-frame" id="review-frame">
       <article class="review-card" id="flashcard" hidden>
         <div class="swipe-content" id="swipe-content"><div class="card-front">
-          <div class="card-direct-actions" id="card-direct-actions" hidden>
-            <button class="quiet" type="button" id="master-word" title="将此词标为已掌握，结束普通复习" hidden>标为已掌握</button>
-            <button class="quiet" type="button" id="pass-today" title="直接完成这个词当天的任务">完成今天</button>
-          </div>
           <h2 class="english-word" id="word" lang="en"></h2>
           <p class="streak" id="streak" hidden></p>
           <div class="review-controls">
@@ -99,6 +95,14 @@
         <p id="empty-text" hidden></p>
         <button class="button primary" type="button" id="empty-action" hidden></button>
       </article>
+      </div>
+      <div class="card-direct-actions" id="card-direct-actions" role="group" aria-label="当前单词快捷操作" hidden>
+        <button class="button subtle" type="button" id="pass-today" title="直接完成这个词当天的任务">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#calendar"/></svg><span>完成今天</span>
+        </button>
+        <button class="button outline" type="button" id="master-word" title="将此词标为已掌握，结束普通复习" hidden>
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#check"/></svg><span>标为已掌握</span>
+        </button>
       </div>
       <div class="session-tools" id="session-tools" hidden>
         <span id="session-hint"></span>

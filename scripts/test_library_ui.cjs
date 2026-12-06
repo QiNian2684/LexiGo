@@ -287,13 +287,47 @@ async function run(browser, viewport, android) {
     await css("#settings-learning-tab").click();
     assert.equal(await css("#daily-goal").inputValue(), "4");
     await css('nav button[data-view="review"]').click();
+    assert.equal(await css("#card-direct-actions").isVisible(), false, "no actions before studying");
     await css("#start-review").click();
+    const bar = css("#card-direct-actions");
+    const bounds = id => css(id).evaluate(node => {
+      const {x, y, width, height} = node.getBoundingClientRect();
+      return {x, y, width, height};
+    });
+    const aligned = async () => {
+      const card = await bounds("#review-frame");
+      const actions = await bounds("#card-direct-actions");
+      assert.ok(Math.abs(card.x - actions.x) < 1 && Math.abs(card.width - actions.width) < 1,
+        "the bar should match the card's horizontal edges");
+      assert.ok(actions.y >= card.y + card.height, "actions should follow the card, not cover its text");
+      return actions;
+    };
+    await bar.waitFor({state: "visible"});
+    await aligned();
+    const dayPart = await bounds("#pass-today");
+    const masteryPart = await bounds("#master-word");
+    assert.ok(Math.abs(dayPart.width - masteryPart.width) < 1 && dayPart.x + dayPart.width < masteryPart.x);
+    assert.ok(dayPart.height >= 44 && masteryPart.height >= 44, "both actions should be easy to tap");
+    if (process.env.REVIEW_LAYOUT_SHOTS) {
+      await page.screenshot({path: process.env.REVIEW_LAYOUT_SHOTS + "/review-" + viewport.width + "-two.png"});
+    }
     const submitReview = async id => {
       const result = page.waitForResponse(response => response.url().endsWith("/api/vote") && response.status() === 200);
       await css(id).click();
       const response = await result;
       return {request: response.request().postDataJSON(), result: await response.json()};
     };
+    await css("#reveal").click();
+    await submitReview("#forgot");
+    await css("#master-word").waitFor({state: "hidden"});
+    const whole = await aligned();
+    assert.ok(Math.abs((await bounds("#pass-today")).width - whole.width) <= 2,
+      "the only available action should fill the bar");
+    if (process.env.REVIEW_LAYOUT_SHOTS) {
+      await page.screenshot({path: process.env.REVIEW_LAYOUT_SHOTS + "/review-" + viewport.width + "-one.png"});
+    }
+    await page.evaluate(() => requestUndo());
+    await css("#master-word").waitFor({state: "visible"});
     const mastered = await submitReview("#master-word");
     assert.equal(mastered.request.masterWord, true);
     assert.equal(mastered.result.graduated, true);
