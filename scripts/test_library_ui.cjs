@@ -383,8 +383,65 @@ async function run(browser, viewport, android) {
     await visible("已处理 1 个单词：恢复词条。");
     const trashHistory = await context.request.get(new URL("/api/history/terrain", url).href);
     assert.deepEqual((await trashHistory.json()).map(x => x.kind).sort(), ["add", "remove", "restore"]);
+    for (const [exportPath, fileId, extension, writePath, extraWord] of [
+      ["/api/transfer/export", "#transfer-file", ".lexi", "/api/transfer/commit", "wayfarer"],
+      ["/api/backup", "#restore-file", ".json", "/api/restore", "forthcoming"],
+    ]) {
+      const backup = await context.request.get(new URL(exportPath, url).href);
+      assert.equal(backup.status(), 200);
+      const snapshot = await backup.body();
+      const extra = {format: "words", text: extraWord};
+      const draft = await post("/api/import-preview", extra);
+      await post("/api/import", {...extra, token: draft.token});
+      await css('nav button[data-view="settings"]').click();
+      await css("#settings-data-tab").click();
+      await css(fileId).setInputFiles({
+        name: "snapshot" + extension, mimeType: "application/json", buffer: snapshot,
+      });
+      await css("#action-dialog").waitFor({state: "visible"});
+
+      let attempts = 0, writes = 0, failWrite = true, failReload = true;
+      const doWrite = async route => {
+        attempts++;
+        if (failWrite) return route.fulfill({status: 503, json: {error: "测试：恢复写入失败"}});
+        const response = await route.fetch();
+        if (response.ok()) writes++;
+        await route.fulfill({response});
+      };
+      const reload = route => writes && failReload
+        ? route.fulfill({status: 503, json: {error: "测试：恢复后刷新失败"}}) : route.continue();
+      await page.route("**" + writePath, doWrite);
+      await page.route("**/api/state", reload);
+      try {
+        await css("#action-confirm").click();
+        await page.getByText("测试：恢复写入失败", {exact: true}).waitFor();
+        assert.equal(await css("#action-dialog").isVisible(), true);
+        assert.equal(await css("#restore-result").isVisible(), false);
+        assert.equal(writes, 0);
+        failWrite = false;
+        await css("#action-confirm").click();
+        await css("#action-dialog").waitFor({state: "hidden"});
+        await page.getByText("学习数据已保存，但页面暂未能载入。请重试加载，无需再次导入或恢复。", {exact:true}).waitFor();
+        assert.equal(await css("#settings-view").evaluate(view => view.inert), true);
+        assert.equal(await css("nav").evaluate(nav => nav.inert), true);
+        assert.equal(writes, 1);
+        failReload = false;
+        await css("#retry-restored-view").click();
+        await page.getByText("学习数据已保存，已载入新的学习进度。", {exact:true}).waitFor();
+        assert.equal(await css("#review-view").isVisible(), true);
+        assert.equal(await css("nav").evaluate(nav => nav.inert), false);
+        assert.equal(attempts, 2, "reload must not resubmit a restore");
+        const extraCard = await context.request.get(new URL("/api/card/" + extraWord, url).href);
+        assert.equal(extraCard.status(), 404, "the extra word was absent from the restored snapshot");
+        const known = await context.request.get(new URL("/api/history/terrain", url).href);
+        assert.deepEqual((await known.json()).map(x => x.kind).sort(), ["add", "remove", "restore"]);
+      } finally {
+        await page.unroute("**" + writePath, doWrite);
+        await page.unroute("**/api/state", reload);
+      }
+    }
     assert.deepEqual(failures, []);
-    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, selection, per-batch relearning, study settings, mastery actions, and import recovery.`);
+    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, selection, per-batch relearning, study settings, mastery actions, import, and restore recovery.`);
   } finally {
     await context?.close();
     app.kill();

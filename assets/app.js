@@ -68,6 +68,7 @@ let wordFileFormat = "";
 let wordFileReading = false;
 let importPreviewPending = false;
 let imported = [];
+let restoringView = false;
 let importPending = false;
 let listRequest = 0;
 let libraryRows = [];
@@ -150,6 +151,7 @@ function applyState(next, force = false) {
 }
 
 async function refreshState(intent = viewRequest) {
+  if (restoringView) return;
   const old = state;
   let next = await api("/api/state");
   if (intent !== viewRequest) return;
@@ -981,7 +983,8 @@ function refreshViewContent(next) {
 }
 
 async function changeView(next, temporary) {
-  if (swiping || busy) return;
+  if (swiping || busy || restoringView) return;
+  if (!el("restore-result").hidden) el("restore-result").hidden = true;
   const staying = next === view && !temporary && !(next === "review" && practice);
   if (!temporary && (pendingNavigation ? next === pendingNavigation.next && !pendingNavigation.temporary : staying)) return;
   const intent = ++viewRequest;
@@ -1547,12 +1550,14 @@ function ask(title, text, label, perform, danger = false, words = [], relearn) {
 async function confirmAction(event) {
   event.preventDefault();
   const confirm = el("action-confirm");
-  confirm.disabled = true;
+  if (confirm.disabled) return;
+  const cancel = el("action-dialog").querySelector("[data-close]");
+  confirm.disabled = cancel.disabled = true;
   try {
     await confirmation();
     el("action-dialog").close();
   } catch (error) { message("action-status", error.message); }
-  finally { confirm.disabled = false; }
+  finally { confirm.disabled = cancel.disabled = false; }
 }
 
 async function batchAction(action, items, words) {
@@ -2035,20 +2040,61 @@ async function flushSettings(background = false) {
   finally { if (settingsJob === job) settingsJob = undefined; }
 }
 
-async function showRestored() {
+async function reloadRestoredView() {
+  const retry = el("retry-restored-view");
+  if (retry.disabled) return;
+  retry.disabled = true;
+  retry.hidden = true;
+  message("restore-result-text", "学习数据已保存。正在载入新的学习进度…");
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), 8000);
+  try {
+    const next = await api("/api/state", undefined, {signal: abort.signal});
+    applyState(next, true);
+    await displayView("review", {intent: viewRequest});
+    restoringView = false;
+    navigation.inert = el("settings-view").inert = el("review-view").inert = false;
+    message("restore-result-text", "学习数据已保存，已载入新的学习进度。");
+    el("review-view").focus({preventScroll: true});
+  } catch {
+    message("restore-result-text", "学习数据已保存，但页面暂未能载入。请重试加载，无需再次导入或恢复。");
+    retry.hidden = false;
+  } finally {
+    clearTimeout(timeout);
+    retry.disabled = false;
+    if (!retry.hidden) retry.focus({preventScroll: true});
+  }
+}
+
+function showRestored() {
+  restoringView = true;
+  viewRequest++;
+  pendingNavigation = undefined;
+  navigation.inert = el("settings-view").inert = el("review-view").inert = true;
   studying = false;
   practice = undefined;
+  state = undefined;
   clearAnswer();
+  clearLibraryBatchStatus();
   clearLibraryResults();
   setLibrarySearchPending(false);
   imported = [];
   importPending = false;
   settingsDraft = settingsSaved = undefined;
   settingsOffset = 0;
-  el("action-dialog").close();
-  await refreshState();
-  await changeView("review");
+  el("restore-result").hidden = false;
+  pageScroller().scrollTo({top: 0});
+  reloadRestoredView();
 }
+
+async function commitRestore(path, data) {
+  // Do not let an old settings write land after the new database is restored.
+  await flushSettings();
+  await api(path, data);
+  showRestored();
+}
+
+el("retry-restored-view").onclick = reloadRestoredView;
 
 function showTransferPreview(data) {
   const created = new Intl.DateTimeFormat("zh-CN", {
@@ -2069,8 +2115,7 @@ function showTransferPreview(data) {
 ${plan}
 确认后，程序会先备份本机数据，再完整替换词库、进度、设置和历史。`,
     "确认覆盖", async () => {
-      await api("/api/transfer/commit", {token: data.token});
-      await showRestored();
+      await commitRestore("/api/transfer/commit", {token: data.token});
     }, true);
 }
 
@@ -2107,6 +2152,7 @@ if (mobile) {
   window.wordReviewResume = () => refreshState().catch(showError);
   window.wordReviewSpeechChanged = updateVoice;
   window.wordReviewBack = () => {
+    if (restoringView) return true;
     if (controls.close()) return true;
     const dialogs = all("dialog[open]");
     const last = dialogs[dialogs.length - 1];
@@ -2176,8 +2222,7 @@ async function restoreFile(event) {
       throw new Error("这是跨设备学习数据，请使用「导入数据」。");
     }
     ask("覆盖当前词库？", "恢复会替换现有词条、备注、学习历史和设置。程序会先在本地自动保存一份恢复前备份。", "确认覆盖", async () => {
-      await api("/api/restore", backup);
-      await showRestored();
+      await commitRestore("/api/restore", backup);
     }, true);
   } catch (error) { message("settings-status", error instanceof SyntaxError ? "这个文件不是有效的 JSON 备份。" : error.message); }
 }
@@ -2764,6 +2809,9 @@ el("use-raw-etymology").onclick = () => {
   custom.focus();
 };
 el("action-form").onsubmit = confirmAction;
+el("action-dialog").addEventListener("cancel", event => {
+  if (el("action-confirm").disabled) event.preventDefault();
+});
 el("add-form").onsubmit = submitWords;
 el("pick-word-file").onclick = () => el("word-file").click();
 el("word-file").onchange = readWordFile;
@@ -2825,7 +2873,7 @@ if (windowsReview) window.addEventListener("beforeunload", event => {
 });
 let tick = 0;
 setInterval(async () => {
-  if (busy || swiping || pendingNavigation) return;
+  if (busy || swiping || pendingNavigation || restoringView) return;
   tick++;
   try {
     if (view === "library" && libraryLookupActive && !searchTimer &&

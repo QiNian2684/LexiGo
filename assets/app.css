@@ -527,6 +527,8 @@ input[type=checkbox]:disabled { opacity: .55; cursor: default; }
   font-size: .88rem;
 }
 .notice { margin-block: .4rem .9rem; }
+#restore-result-text { margin: 0; }
+#retry-restored-view { margin-block-start: .45rem; }
 .notice.error, .inline-status.error, .form-status[data-invalid] { background: var(--danger-soft); color: var(--danger); }
 .form-status { margin-block-start: .85rem; }
 
