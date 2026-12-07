@@ -28,6 +28,7 @@ type reviewState struct {
 type cardFace struct {
 	Key             string `json:"key"`
 	Word            string `json:"word"`
+	Favorite        bool   `json:"favorite,omitempty"`
 	Streak          int    `json:"streak"`
 	DailyCount      int    `json:"dailyCount"`
 	DailyTarget     int    `json:"dailyTarget"`
@@ -505,7 +506,7 @@ func (s *store) reviewState(plan reviewPlan) reviewState {
 		}
 		check, selected := plan.session.recallProgress[next.ID]
 		state.Current = &cardFace{
-			Key: next.Key, Word: next.Word, Streak: next.Streak, Recall: recall,
+			Key: next.Key, Word: next.Word, Favorite: next.Favorite, Streak: next.Streak, Recall: recall,
 			DailyCount: daily.count, DailyTarget: daily.target, Reviews: next.Reviews, Order: next.Order,
 			CanMaster: !recall && !state.Waiting && next.DailyDay == "", Relearning: relearning,
 			RecallPending: selected && !check.done, RecallRetesting: check.retesting && !check.done, RecallCount: check.count,

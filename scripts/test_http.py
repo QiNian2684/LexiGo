@@ -86,6 +86,17 @@ with tempfile.TemporaryDirectory() as temp:
         assert (row['new'],row['duplicates'],len(row['invalid']))==(3,1,1)
         assert call('/api/card/crucial')['exampleTranslation']
         assert call('/api/card/subtle')['meaning']
+        assert call('/api/cards?filter=favorite')['total'] == 0
+        first = call('/api/state')['current']
+        favorite_path = '/api/favorite/' + first['key']
+        call(favorite_path, {}, expect=400)
+        assert call(favorite_path, {'favorite': True})['favorite']
+        assert call('/api/state')['current'] == {**first, 'favorite': True}
+        for word in ('crucial', 'abundance'):
+            assert call('/api/favorite/' + word, {'favorite': True})['favorite']
+        favorites = call('/api/cards?filter=favorite&sort=word-desc&all=true')
+        assert [row['key'] for row in favorites['rows']] == ['crucial', 'abundance']
+        assert call('/api/cards/selection?filter=favorite&query=abun') == [{'key': 'abundance', 'word': 'abundance'}]
         call('/api/note/crucial',{'note':'备注\n本地持久化','clock':50})
         call('/api/note/crucial',{'note':'旧请求','clock':49})
         assert call('/api/card/crucial')['personalNote']=='备注\n本地持久化'
@@ -100,14 +111,17 @@ with tempfile.TemporaryDirectory() as temp:
         assert vote(True)['credited']
         again=load(' ABUNDANCE, abundance ')
         assert again['reset']==1 and again['new']==0 and again['duplicates']==1
+        assert call('/api/card/abundance')['favorite']
         assert call('/api/state')['due']==1
         assert not vote(True)['credited']
         stats=call('/api/stats')
         assert stats['imported']==3 and stats['days'][-1]=={'day':stats['days'][-1]['day'],'yes':4,'no':2,'distinct':3,'passed':3}
         backup=call('/api/backup')
         assert backup['words']['crucial']['personalNote']=='备注\n本地持久化'
+        assert backup['words']['crucial']['favorite']
         call('/api/card/crucial',{'word':'subtle'},expect=409)
         call('/api/card/crucial',{'word':'crucially','meaning':'新的释义'})
+        assert call('/api/card/crucially')['favorite']
         assert call('/api/history/crucially')
         csv_data=call('/api/export',{'all':True,'query':'新的'},raw=True)
         assert call('/api/export/filename')['filename']=='WordReview-words-'+call('/api/state')['date']+'.csv'
@@ -115,7 +129,10 @@ with tempfile.TemporaryDirectory() as temp:
         assert rows[0]['word']=='crucially' and rows[0]['personalNote'].replace('\r\n','\n')=='备注\n本地持久化'
         assert call('/api/batch/remove',{'all':True,'query':'新的'})['count']==1
         assert call('/api/cards?filter=trash')['total']==1
+        assert call('/api/cards?filter=favorite')['total'] == 1
+        call('/api/favorite/crucially', {'favorite': False}, expect=400)
         assert call('/api/batch/restore',{'all':True,'filter':'trash'})['count']==1
+        assert call('/api/cards?filter=favorite')['total'] == 2
         call('/api/restore',backup)
         assert json.loads((directory/'backups'/'before-restore.json').read_bytes())['words']['crucially']
         assert call('/api/card/crucial')['meaning']
@@ -130,12 +147,15 @@ with tempfile.TemporaryDirectory() as temp:
         assert call('/api/state')['due']==1
         assert call('/api/card/solar%20flare')['personalNote']=='天文'
         assert call('/api/card/crucial')['personalNote']=='备注\n本地持久化'
+        assert call('/api/cards?filter=favorite')['total'] == 2
+        assert not call('/api/favorite/crucial', {'favorite': False}).get('favorite')
+        assert call('/api/cards?filter=favorite')['total'] == 1
         with closing(sqlite3.connect(directory / 'vocabulary.db')) as db:
             assert db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
     finally:
         process.kill()
         process.wait()
-print('HTTP end-to-end PASS: offline settings, import preview, reimport, notes, answer/retry/undo, statistics, rename, history, CSV, trash, full backup/restore, killed-process recovery and SQLite integrity.')
+print('HTTP end-to-end PASS: favorites, offline settings, import preview, reimport, notes, answer/retry/undo, statistics, rename, history, CSV, trash, full backup/restore, killed-process recovery and SQLite integrity.')
 
 with tempfile.TemporaryDirectory() as temp:
     process, call, load, _ = start(Path(temp))
@@ -187,21 +207,28 @@ with tempfile.TemporaryDirectory() as temp:
         assert next(row['note'] for row in exported if row['word'] == 'rewrite') == edited['note']
 
         study_mime = ('application/octet-stream', '.lexi')
+        assert call('/api/favorite/rewrite', {'favorite': True})['favorite']
         transfer = call('/api/transfer/export', raw=True, attachment=study_mime)
+        transfer_document = json.loads(transfer)
+        assert transfer_document['version'] == 10
+        assert transfer_document['payload']['database']['words']['rewrite']['favorite']
         backup = call('/api/backup', raw=True, attachment=study_mime)
         assert '恢复备份' in call('/api/transfer/preview', backup, expect=400)['error']
         assert '完整性校验失败' in call('/api/transfer/preview', transfer.replace(b'rewrite', b'rewrite again', 1), expect=400)['error']
         assert '导入数据' in call('/api/restore', transfer, expect=400)['error']
         call('/api/card/rewrite', {'note': '本机的新记法'})
+        call('/api/favorite/rewrite', {'favorite': False})
         overview = call('/api/transfer/preview', transfer)
         assert overview['words'] == 4
         call('/api/transfer/commit', {'token': overview['token']})
         assert call('/api/card/rewrite')['note'] == edited['note']
+        assert call('/api/card/rewrite')['favorite']
         assert call('/api/transfer/recovery')['available']
         recovery = call('/api/transfer/recovery/download', raw=True, attachment=study_mime)
         assert call('/api/transfer/preview', recovery)['words'] == 4
         call('/api/restore', backup)
         assert call('/api/card/rewrite')['personalNote'] == saved['personalNote']
+        assert call('/api/card/rewrite')['favorite']
     finally:
         process.kill()
         process.wait()

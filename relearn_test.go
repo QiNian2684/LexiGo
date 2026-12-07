@@ -41,7 +41,7 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	var envelope transferEnvelope
-	if err := json.Unmarshal(file, &envelope); err != nil || envelope.Version != transferVersion {
+	if err := json.Unmarshal(file, &envelope); err != nil || envelope.Version != transferVersionWithChoices {
 		t.Fatalf("an active first-day rule needs the new transfer format: %d, %v", envelope.Version, err)
 	}
 	snapshot, err := parseTransfer(file)

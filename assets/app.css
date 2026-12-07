@@ -293,7 +293,26 @@ body:not(.platform-android) .swipe-cue { display: none; }
   justify-items: center;
   row-gap: .83rem;
   min-height: 16rem;
-  padding: clamp(2rem, 4.5vw, 3.85rem) clamp(1.1rem, 4.1vw, 3rem) 1.65rem;
+  padding: max(clamp(2rem, 4.5vw, 3.85rem), calc(var(--control) + var(--favorite-inset)))
+    clamp(1.1rem, 4.1vw, 3rem) 1.65rem;
+}
+.review-sheet-front { --favorite-inset: .38rem; }
+.favorite-toggle {
+  position: absolute;
+  inset-block-start: var(--favorite-inset);
+  inset-inline-end: var(--favorite-inset);
+  color: var(--muted);
+}
+.favorite-toggle .icon { transition: fill var(--motion), stroke var(--motion); }
+.favorite-toggle[aria-pressed="true"] .icon { fill: var(--favorite-fill); stroke: var(--favorite-stroke); }
+.favorite-toggle[aria-disabled="true"] { cursor: wait; }
+.favorite-toggle[data-pressed] { background: var(--pressed); transition-duration: 0ms; }
+@media (prefers-reduced-motion: no-preference) {
+  .favorite-toggle[data-pressed] { transform: scale(.975); }
+  .platform-android .favorite-toggle:active:not([data-pressed]) { transform: none; }
+}
+@media (forced-colors: active) {
+  .favorite-toggle[aria-pressed="true"] .icon { fill: ButtonText; stroke: ButtonText; }
 }
 #review-view { --review-back-sheet: color-mix(in srgb, var(--surface) 73%, var(--canvas)); }
 .review-toolbar, .review-sheet-front { position: relative; overflow-anchor: none; }
@@ -585,6 +604,22 @@ input[type=checkbox]:disabled { opacity: .55; cursor: default; }
 .form-status { margin-block-start: .85rem; }
 
 .library { overflow: clip; }
+body[data-view="library"] .shell { padding-block-end: calc(var(--control) + 1.75rem); }
+.library-top {
+  position: fixed;
+  inset-inline-end: clamp(.85rem, 3vw, 2rem);
+  inset-block-end: 1.15rem;
+  z-index: 5;
+  border-radius: 50%;
+  border-color: var(--line);
+  color: var(--accent);
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  transition: background var(--motion), opacity var(--motion-panel), visibility var(--motion-panel),
+    transform var(--motion-panel) var(--motion-ease);
+}
+.library-top[inert] { visibility: hidden; opacity: 0; transform: translateY(.4rem); }
+body:not([data-view="library"]) > .library-top { display: none; }
 .filters {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(8rem, 10rem) minmax(9rem, 11rem);
   gap: .65rem; padding: 1rem 1rem .78rem;

@@ -86,7 +86,11 @@ body.platform-android {
 .platform-android .review-heading h1.exam-countdown { font-size: clamp(1.1rem, 4.6vw, 1.4rem); }
 .platform-android .study-summary { min-width: 5.2rem; max-width: 8rem; align-self: flex-start; margin-top: .22rem; font-size: .78rem; }
 .platform-android #session-tools, .platform-android .card-actions kbd, .platform-android .desktop-data-copy { display: none; }
-.platform-android .card-front { min-height: 0; padding: 2rem .92rem 1.25rem; row-gap: .64rem; }
+.platform-android .card-front {
+  min-height: 0;
+  padding: calc(var(--control) + var(--favorite-inset)) .92rem 1.25rem;
+  row-gap: .64rem;
+}
 .platform-android .answer-panel { min-height: .625rem; }
 .platform-android .english-word { font-size: clamp(2.3rem, 10.6vw, 3.9rem); }
 .platform-android .english-word.long-word { font-size: clamp(1.85rem, 8vw, 2.95rem); }
@@ -119,7 +123,7 @@ body.platform-android {
   transform: translateX(-50%);
   white-space: nowrap;
 }
-.platform-android .swipe-cue[data-gesture="forward"] { left: auto; right: .8rem; }
+.platform-android .swipe-cue[data-gesture="forward"] { left: auto; right: calc(var(--control) + .75rem); }
 .platform-android .vote-dock {
   grid-area: 2 / 1;
   z-index: 19;
@@ -140,6 +144,7 @@ body.platform-android.editing-input { grid-template-rows: minmax(0, 1fr); }
 .platform-android .empty-state { min-height: 14.25rem; padding: 2.15rem .9rem; }
 
 .platform-android .section-card { padding: 1rem; }
+.platform-android .library-top { inset-inline-end: .85rem; inset-block-end: calc(var(--phone-nav) + .85rem); }
 .platform-android #add-input { min-height: 9.5rem; }
 .platform-android #add-form .import-actions { gap: .55rem; }
 .platform-android #add-form .import-actions .button { flex: 1; padding-inline: .45rem; }

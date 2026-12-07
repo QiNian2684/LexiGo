@@ -8,6 +8,7 @@ const shell = document.querySelector(".shell");
 const controls = window.WordReviewControls;
 const wordList = el("word-list");
 const libraryTail = el("library-tail");
+const libraryTop = el("library-top");
 const libraryBatchSize = 48;
 const libraryObserver = globalThis.IntersectionObserver && new IntersectionObserver(entries => {
   if (entries.some(entry => entry.isIntersecting) && view === "library" && !librarySearchPending) appendLibraryRows();
@@ -21,6 +22,7 @@ const flashcard = el("flashcard");
 const emptyPanel = el("review-empty");
 const swipeContent = el("swipe-content");
 const cardFront = swipeContent.querySelector(".card-front");
+const favoriteToggle = el("favorite-toggle");
 const swipeCue = el("swipe-cue");
 const answerPanel = el("answer");
 const answerContent = answerPanel.firstElementChild;
@@ -68,6 +70,7 @@ let reviewKeys = windowsReview ? JSON.parse(document.documentElement.dataset.rev
 let recordingShortcut;
 let shortcutJob;
 let savedNote = "";
+let favoriteWrite;
 let noteClock = 0;
 let noteTimer, noteJob;
 let wordFileRequest = 0;
@@ -187,6 +190,32 @@ function hasReviewShortcuts(next) {
   return studying && !practice && !!next.current && !next.current.recall;
 }
 
+function renderFavorite(card = practice || (studying && state?.current)) {
+  const marked = favoriteWrite && favoriteWrite.key === card?.key ? favoriteWrite.favorite : Boolean(card?.favorite);
+  favoriteToggle.setAttribute("aria-pressed", String(marked));
+  favoriteToggle.title = marked ? "取消收藏" : "收藏单词";
+  if (favoriteWrite) favoriteToggle.setAttribute("aria-disabled", "true");
+  else favoriteToggle.removeAttribute("aria-disabled");
+}
+
+function toggleFavorite() {
+  const card = practice || (studying && state?.current);
+  if (!card || view !== "review" || busy || swiping || pendingNavigation || favoriteWrite) return;
+  const {key} = card;
+  const favorite = !card.favorite;
+  showError();
+  const job = api("/api/favorite/" + keyPath(key), {favorite}, {keepalive: true}).then(result => {
+    const saved = Boolean(result.favorite);
+    if (state?.current?.key === key) state = {...state, current: {...state.current, favorite: saved}};
+    if (practice?.key === key) practice = {...practice, favorite: saved};
+  }, showError).finally(() => {
+    favoriteWrite = undefined;
+    renderFavorite();
+  });
+  favoriteWrite = {key, favorite, job};
+  renderFavorite(card);
+}
+
 function renderReview() {
   if (!state) return;
   const next = state;
@@ -211,6 +240,7 @@ function renderReview() {
   reviewShortcuts.hidden = !hasReviewShortcuts(next);
   el("master-word").hidden = !next.current?.canMaster;
   const current = practice || (studying && next.current);
+  renderFavorite(current);
   flashcard.hidden = !current;
   reviewStart.hidden = !!practice || !!studying || !next.current;
   emptyPanel.hidden = !!practice || !!next.current;
@@ -432,7 +462,7 @@ function renderDetails(card) {
   sources.append(button("编辑卡片资料", async () => {
     const intent = viewRequest;
     try {
-      await flushNote();
+      await flushReviewEdits();
       if (intent === viewRequest && !busy && !swiping && !pendingNavigation && revealed?.key === card.key) await openEditor(card.key);
     } catch (error) { showError(error); }
   }));
@@ -667,13 +697,18 @@ async function flushNote(background = false) {
   } finally { noteJob = undefined; }
 }
 
+async function flushReviewEdits() {
+  await favoriteWrite?.job;
+  await flushNote();
+}
+
 async function nextCard(beforeSwap) {
   if (!studying || practice || busy || pendingNavigation || !state?.waitingForNext) return;
   const {order} = state.current;
   busy = true;
   updateReviewControls();
   try {
-    await flushNote();
+    await flushReviewEdits();
     const result = await api("/api/review/next", {order});
     if (beforeSwap) await beforeSwap(result);
     showError();
@@ -714,7 +749,7 @@ async function vote(remembered, {beforeSwap, purpose} = {}) {
   showError();
   let completed = false;
   try {
-    await flushNote();
+    await flushReviewEdits();
     const result = await api("/api/vote", {
       key: current.key, reviews: current.reviews, order: current.order, date, remembered, stay: !remembered,
       passToday: purpose === "day", masterWord: purpose === "master",
@@ -756,7 +791,7 @@ async function undo(beforeSwap, result) {
   try {
     const {date, current} = state;
     if (!result) {
-      await flushNote();
+      await flushReviewEdits();
       result = await api("/api/undo", {});
     }
     // Waiting means the learner is still on the answered card. The server
@@ -813,18 +848,19 @@ function clearSwipeCue() {
   swipeCueAnimation?.cancel();
   swipeCueAnimation = undefined;
   swipeCue.style.opacity = "";
+  swipeCue.style.transform = "";
   swipeCue.style.removeProperty("--swipe-cue-offset");
   delete swipeCue.dataset.gesture;
 }
 
-function fadeSwipeCue(timing, shift = 0) {
+function fadeSwipeCue(timing, transform) {
   if (!swipeCue.dataset.gesture || swipeCueAnimation) return;
   if (!timing || document.hidden) {
     clearSwipeCue();
     return;
   }
   const from = currentMotionFrame(swipeCue);
-  const to = {opacity: 0, transform: shift ? `translateX(${shift}px)` : from.transform};
+  const to = {opacity: 0, transform: transform ?? from.transform};
   try {
     const motion = playReviewMotion(swipeCue, [from, to], timing);
     swipeCueAnimation = motion;
@@ -850,7 +886,7 @@ function returnReviewSwipe(offset, content = reviewSlideContent()) {
   }
   const timing = reviewTiming("--motion-card-in", "--motion-card-ease");
   try {
-    fadeSwipeCue(timing);
+    fadeSwipeCue(timing, swipeCue.dataset.gesture === "forward" ? "none" : undefined);
     if (!offset || !content || !timing || document.hidden) return;
     const animation = playReviewMotion(content, [
       {transform: `translateX(${offset}px)`}, {transform: "none"},
@@ -947,7 +983,7 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
       {transform: `translateX(${offset}px)`, opacity: 1},
       {transform: `translateX(${exit}px)`, opacity: 0},
     ], exitTiming);
-    fadeSwipeCue(exitTiming, direction * 16);
+    fadeSwipeCue(exitTiming, `translateX(${reversing ? 16 : exit}px)`);
     if (toolbarHeight && !hasReviewShortcuts(next)) {
       resizeToolbar(toolbarHeight, 0, exitTiming);
       toolbarMotions.push(playReviewMotion(reviewShortcuts, [
@@ -1004,7 +1040,10 @@ async function slideReview({offset = 0, reversing = false, purpose, undoResult} 
     // Hold the still-readable card at the user's release point until the
     // write succeeds. Otherwise the outgoing animation could leave a blank
     // card while local storage is busy, or slide away an unsaved answer.
-    if (offset && exitTiming && oldContent) oldContent.style.transform = `translateX(${offset}px)`;
+    if (offset && exitTiming && oldContent) {
+      oldContent.style.transform = `translateX(${offset}px)`;
+      if (swipeCue.dataset.gesture === "forward") swipeCue.style.transform = oldContent.style.transform;
+    }
     if (reversing) await undo(beforeSwap, undoResult);
     else if (waiting) await nextCard(beforeSwap);
     else completed = await vote(true, {beforeSwap, purpose});
@@ -1043,7 +1082,7 @@ async function stopReview() {
   busy = true;
   updateReviewControls();
   try {
-    await flushNote();
+    await flushReviewEdits();
     if (!showLibrary && studying) applyState(await api("/api/review/stop", {}));
     studying = false;
     practice = undefined;
@@ -1073,6 +1112,17 @@ function positionNavigationIndicator() {
 
 function pageScroller() { return mobile || windowsReview ? shell : window; }
 
+function syncLibraryTop() {
+  if (view !== "library" || document.body.classList.contains("editing-input")) {
+    libraryTop.inert = true;
+    return;
+  }
+  const inShell = pageScroller() === shell;
+  const scroll = inShell ? shell.scrollTop : window.scrollY;
+  const height = inShell ? shell.clientHeight : window.innerHeight;
+  libraryTop.inert = scroll < height * .8;
+}
+
 async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
   const previous = view;
   if (intent !== viewRequest) return;
@@ -1100,6 +1150,7 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
     }
     positionNavigationIndicator();
     pageScroller().scrollTo({top});
+    syncLibraryTop();
     focus?.focus({preventScroll: true});
     syncRevealGesture();
     if (next === "review") {
@@ -1118,11 +1169,11 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
     return;
   }
   const direction = Math.sign(views.indexOf(next) - views.indexOf(previous));
+  const shift = `${direction * 16}px`;
   if (!document.startViewTransition) {
     update();
-    const offset = mobile ? `translateX(${direction * 12}px)` : `translateY(${direction * 5}px)`;
     fallbackPageAnimation = el(next + "-view").animate?.([
-      {opacity: .7, transform: offset}, {opacity: 1, transform: "none"},
+      {opacity: .7, transform: `translateX(${shift})`}, {opacity: 1, transform: "none"},
     ], motionOptions("--motion-page"));
     return;
   }
@@ -1130,7 +1181,7 @@ async function displayView(next, {intent, top = 0, prepare, focus} = {}) {
   // Only the scroller is captured. Navigation and action buttons stay live.
   const root = document.documentElement;
   shell.classList.add("page-capture");
-  root.style.setProperty("--page-shift", mobile ? `${direction * 16}px` : "0px");
+  root.style.setProperty("--page-shift", shift);
   const transition = document.startViewTransition(update);
   pageTransition = transition;
   const cleanup = () => {
@@ -1170,7 +1221,7 @@ async function changeView(next, temporary) {
       commitFocusedSetting();
       await flushSettings();
     }
-    await flushNote();
+    await flushReviewEdits();
     if (intent !== viewRequest) return;
     controls.close(false);
     const previous = view === "settings" ? settingsFrom : view;
@@ -1669,6 +1720,8 @@ function showLibraryEmpty({query, filter}, failed = false) {
     });
   } else if (search) {
     set(trash ? "回收站中没有匹配的单词" : "没有匹配的单词", "可以换个关键词，或清除搜索后再看。", "清除搜索", clearQuery);
+  } else if (filter === "favorite") {
+    set("还没有收藏的单词", "点击单词卡右上角的星星即可收藏。", "返回词库", clearFilter);
   } else if (filter) {
     set(trash ? "回收站是空的" : "当前筛选没有单词", "可以返回全部单词。", trash ? "返回词库" : "清除筛选", clearFilter);
   } else {
@@ -1707,6 +1760,7 @@ function runSearch() {
   controls.close(false);
   setLibrarySearchPending(true);
   pageScroller().scrollTo({top: 0});
+  syncLibraryTop();
   el("results").textContent = "正在搜索…";
   showSelection();
   clearTimeout(searchTimer);
@@ -2136,7 +2190,7 @@ function selectSettingsTab(active) {
 }
 
 async function openSettings(intent) {
-  await flushNote();
+  await flushReviewEdits();
   if (!state) await refreshState(intent);
   if (intent !== viewRequest || !state) return;
   const prefs = state.settings;
@@ -2696,6 +2750,7 @@ if (mobile) {
     else fullHeight = Math.max(fullHeight, height);
     const shown = nativeKeyboard ?? (editing && fullHeight - height > 95);
     document.body.classList.toggle("editing-input", Boolean(shown));
+    syncLibraryTop();
     if (visibleHeight !== height) {
       visibleHeight = height;
       document.documentElement.style.setProperty("--visible-height", height + "px");
@@ -2713,9 +2768,9 @@ if (mobile) {
   updateEditing();
 }
 
-const reviewShortcutButtons = [el("pass-today"), el("master-word")];
+const reviewPressButtons = [el("pass-today"), el("master-word"), el("forgot"), el("pass"), favoriteToggle];
 let multiTouch = false;
-for (const button of reviewShortcutButtons) {
+for (const button of reviewPressButtons) {
   let pressed, cancelClick;
   const moved = event => Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > 10;
   const clearPress = event => {
@@ -2734,10 +2789,11 @@ for (const button of reviewShortcutButtons) {
     }
   };
   button.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || event.button !== 0 || button.disabled || !state?.current) return;
+    const card = practice || state?.current;
+    if (!event.isPrimary || event.button !== 0 || button.disabled || button.getAttribute("aria-disabled") === "true" || !card) return;
     cancelClick = false;
     pressed = {id: event.pointerId, touch: event.pointerType === "touch", x: event.clientX, y: event.clientY,
-      intent: viewRequest, card: state.current, date: state.date, waiting: Boolean(state.waitingForNext)};
+      intent: viewRequest, card, date: state?.date, waiting: Boolean(state?.waitingForNext)};
     if (pressed.touch) button.setAttribute("data-pressed", "");
   });
   button.addEventListener("pointermove", event => {
@@ -2803,7 +2859,7 @@ if (mobile) {
     if (event.pointerType !== "touch") return;
     if (!event.isPrimary) {
       multiTouch = true;
-      for (const button of reviewShortcutButtons) button.removeAttribute("data-pressed");
+      for (const button of reviewPressButtons) button.removeAttribute("data-pressed");
       cancelDrag();
       return;
     }
@@ -2856,7 +2912,11 @@ if (mobile) {
     drag.offset = drag.action === "reveal" ? 0 : slideOffset(drag.content, distance);
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      if (drag.action !== "reveal") drag.content.style.transform = `translate3d(${drag.offset}px,0,0)`;
+      if (drag.action !== "reveal") {
+        const position = `translateX(${drag.offset}px)`;
+        drag.content.style.transform = position;
+        if (drag.action === "forward") swipeCue.style.transform = position;
+      }
       swipeCue.style.opacity = Math.min(1, Math.abs(distance) / drag.threshold);
     });
   });
@@ -2938,7 +2998,9 @@ document.addEventListener("scroll", event => {
 }, {capture: true, passive: true});
 window.addEventListener("resize", () => {
   if (preview?.point) hideWordPreview();
+  syncLibraryTop();
 });
+pageScroller().addEventListener("scroll", syncLibraryTop, {passive: true});
 for (const item of all("[data-close]")) item.addEventListener("click", () => {
   const dialog = item.closest("dialog");
   if (dialog.id === "edit-dialog") closeEditor();
@@ -3070,6 +3132,10 @@ el("restore-file").onchange = restoreFile;
 el("start-review").onclick = () => startReview();
 el("undo").onclick = () => requestUndo();
 el("reveal").onclick = () => toggleReveal();
+favoriteToggle.onclick = event => {
+  toggleFavorite();
+  if (event.detail) focusReview();
+};
 el("forgot").onclick = () => state?.waitingForNext ? slideReview() : vote(false);
 el("pass").onclick = () => slideReview();
 el("pass-today").onclick = () => slideReview({purpose: "day"});
@@ -3080,6 +3146,11 @@ el("personal-note").onblur = () => flushNote().catch(showError);
 el("speak").onclick = speak;
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = updateVoice;
 el("open-add").onclick = () => changeView("add");
+libraryTop.onclick = () => {
+  if (libraryTop.inert) return;
+  pageScroller().scrollTo({top: 0, behavior: reducedMotion.matches ? "instant" : "smooth"});
+  el("library-title").focus({preventScroll: true});
+};
 el("search").oninput = runSearch;
 el("filter").onchange = runSearch;
 el("sort").onchange = runSearch;
@@ -3170,7 +3241,7 @@ if (window.wordReviewFinishClose) {
     try {
       commitFocusedSetting();
       await flushSettings();
-      await flushNote();
+      await flushReviewEdits();
       if (shortcutJob) await shortcutJob;
       if (editing) await flushEdit(true);
       saved = true;
@@ -3192,7 +3263,7 @@ window.addEventListener("pagehide", event => {
 });
 if (windowsReview) window.addEventListener("beforeunload", event => {
   commitFocusedSetting();
-  if (noteDirty() || editJob || shortcutJob || hasSettingChanges() || Object.keys(editedFields(true)).length) {
+  if (noteDirty() || favoriteWrite || editJob || shortcutJob || hasSettingChanges() || Object.keys(editedFields(true)).length) {
     flushOnHide();
     if (editing) flushEdit(true).catch(editError);
     event.preventDefault();

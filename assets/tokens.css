@@ -35,6 +35,8 @@
   --danger-soft: #f7e6e6;
   --warning: #76551c;
   --warning-soft: #f7eedb;
+  --favorite-fill: #f5c659;
+  --favorite-stroke: #8a5d14;
   --overlay: rgb(24 34 49 / 40%);
   --shadow: 0 2px 5px rgb(39 53 75 / 4%), 0 16px 38px rgb(39 53 75 / 7%);
   --shadow-popup: 0 4px 12px rgb(31 49 75 / 10%), 0 16px 44px rgb(31 49 75 / 16%);
@@ -96,6 +98,8 @@
   --danger-soft: #482b30;
   --warning: #e3c68b;
   --warning-soft: #3b3324;
+  --favorite-fill: #f5cb69;
+  --favorite-stroke: #f6d389;
   --overlay: rgb(8 9 11 / 68%);
   --shadow: 0 2px 5px rgb(0 0 0 / 12%), 0 16px 40px rgb(0 0 0 / 14%);
   --shadow-popup: 0 5px 15px rgb(0 0 0 / 24%), 0 20px 54px rgb(0 0 0 / 35%);

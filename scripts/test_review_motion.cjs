@@ -33,16 +33,18 @@ const {chromium}=require("playwright");
   const word=()=>page.locator("#word").innerText();
   const clear=()=>page.evaluate(()=>{motionLog.length=0;});
   const log=()=>page.evaluate(()=>motionLog.map(x=>[x.id,x.opts.duration,x.frames[0]?.transform||x.frames[0]?.height,x.frames.at(-1)?.transform||x.frames.at(-1)?.height]));
-  const checkCueFade = async (companion, shift) => {
-    const [cue, motion] = await page.evaluate(({companion, shift}) => [
+  const checkCueFade = async (companion, direction = 0) => {
+    const [cue, motion] = await page.evaluate(({companion, direction}) => [
       motionLog.find(entry => entry.id === "swipe-cue"),
-      motionLog.find(entry => entry.id === companion && (!shift || entry.frames.at(-1).opacity === 0)),
-    ], {companion, shift});
+      motionLog.find(entry => entry.id === companion && (!direction || entry.frames.at(-1).opacity === 0)),
+    ], {companion, direction});
     assert.ok(cue && motion, "the release cue should animate with " + companion);
     assert.ok(+cue.frames[0].opacity > 0 && cue.frames.at(-1).opacity === 0, "fade from the visible cue");
     assert.equal(cue.opts.duration, motion.opts.duration);
     assert.ok(Math.abs(cue.t - motion.t) < 50, "animations should be prepared in the same frame");
-    if (shift) assert.equal(cue.frames.at(-1).transform, `translateX(${shift}px)`);
+    if (direction < 0) assert.equal(cue.frames.at(-1).transform, motion.frames.at(-1).transform,
+      "the forward cue should leave at the same position as the outgoing card");
+    if (direction > 0) assert.equal(cue.frames.at(-1).transform, "translateX(16px)");
   };
   const finish = () => page.waitForFunction(() => !document.querySelector("#review-frame").hasAttribute("aria-busy") &&
     ["swipe-content", "review-empty", "swipe-cue", "review-toolbar", "vote-dock"].every(id =>
@@ -75,17 +77,34 @@ const {chromium}=require("playwright");
     const whileTouch=await page.evaluate(surface=>{
       const e=document.querySelector("#swipe-cue");
       const cue=e.getBoundingClientRect(), card=document.querySelector(surface).getBoundingClientRect();
+      const content=document.querySelector("#swipe-content").getBoundingClientRect();
+      const star=document.querySelector("#favorite-toggle").getBoundingClientRect();
       return {
         position:e.dataset.gesture, opacity:+getComputedStyle(e).opacity,
         centerX:cue.x+cue.width/2-(card.x+card.width/2),
         below:cue.top-card.bottom,
         left:cue.x-card.x, right:card.right-cue.right, top:cue.y-card.y, screenY:cue.y,
+        movingRight:content.right-cue.right, starGap:star.left-cue.right,
       };
     }, surface);
     await touch("touchEnd",x+dx,y+dy);return whileTouch;
   };
   await page.waitForFunction(()=>document.querySelector("#word").textContent.length>0);
   const original=await word();
+  const favorite = page.locator("#favorite-toggle");
+  const favoriteBox = await favorite.boundingBox();
+  const starX = favoriteBox.x + favoriteBox.width / 2;
+  const starY = favoriteBox.y + favoriteBox.height / 2;
+  const starRequests = [];
+  const recordStar = request => { if (request.url().includes("/api/favorite/")) starRequests.push(request); };
+  page.on("request", recordStar);
+  await touch("touchStart", starX, starY);
+  await touch("touchMove", starX - 70, starY);
+  await touch("touchEnd");
+  assert.equal(await favorite.getAttribute("aria-pressed"), "false");
+  assert.equal(await favorite.getAttribute("data-pressed"), null);
+  assert.equal(starRequests.length, 0, "sliding off the star should cancel the press");
+  page.off("request", recordStar);
   const collapsed = await page.locator("#flashcard").boundingBox();
   await pinch(collapsed.x + collapsed.width / 2, collapsed.y + collapsed.height / 2);
   assert.equal(await word(), original);
@@ -138,13 +157,14 @@ const {chromium}=require("playwright");
   assert.equal(await word(), original, "short horizontal drags should cancel");
   await checkCueFade("swipe-content");
   await clear();const left=await drag(-121,0);await page.waitForFunction(w=>document.querySelector("#word").textContent!==w,original);await finish();
-  assert.ok(left.position==="forward" && left.right<20 && left.top<20 && left.opacity>0);assert.ok((await log()).filter(x=>x[0]==="swipe-content").length>=2);
-  await checkCueFade("swipe-content", -16);
+  assert.ok(left.position==="forward" && left.starGap>=0 && left.movingRight<72 && left.top<20 && left.opacity>0);
+  assert.ok((await log()).filter(x=>x[0]==="swipe-content").length>=2);
+  await checkCueFade("swipe-content", -1);
   assert.ok(!(await log()).some(([id]) => id === "review-toolbar" || id === "card-direct-actions"),
     "two words with shortcuts should keep the same rear sheet in place");
   await clear();const right=await drag(119,0);await finish();assert.equal(await word(),original);
   assert.ok(right.position==="undo" && right.left<20 && right.top<20 && right.opacity>0);assert.ok((await log()).filter(x=>x[0]==="swipe-content").length>=2);
-  await checkCueFade("swipe-content", 16);
+  await checkCueFade("swipe-content", 1);
   await page.locator("#forgot").tap();
   await page.locator("#forgot").getByText("下一单词",{exact:true}).waitFor({state:"visible"});
   await clear();
@@ -206,7 +226,7 @@ const {chromium}=require("playwright");
   const beforeSlowVote = await word();
   const pending=page.waitForRequest(r=>r.url().endsWith("/api/vote"));
   const face = await page.locator(".card-front").boundingBox();
-  await drag(-face.width + 48, 0, {x: face.x + face.width - 24});
+  await drag(-face.width + 48, 0, {x: face.x + face.width - 24, y: face.y + 86});
   await pending;
   await page.waitForTimeout(320);
   const duringDelay = await page.evaluate(() => {
@@ -226,7 +246,7 @@ const {chromium}=require("playwright");
   assert.equal(duringDelay.locked, true, "notes cannot be changed while the old card is waiting to leave");
   assert.equal(duringDelay.cue, 1, "keep the cue until the card starts leaving");
   await finish();
-  await checkCueFade("swipe-content", -16);
+  await checkCueFade("swipe-content", -1);
   await page.unroute("**/api/vote",delayVote);
 
   const rejectVote=r=>r.fulfill({status:503,json:{error:"测试：作答未保存"}});
@@ -254,7 +274,8 @@ const {chromium}=require("playwright");
   const alertBottom = await page.locator("#review-error").evaluate(alert => alert.getBoundingClientRect().bottom);
   assert.ok(toolbarBottom < 0 && alertBottom > 0);
   const scrolled = await drag(-120, 0, {x: 225, y: alertBottom + 35});
-  assert.ok(scrolled.position === "forward" && scrolled.right < 20 && scrolled.screenY >= alertBottom && scrolled.opacity > 0);
+  assert.ok(scrolled.position === "forward" && scrolled.starGap >= 0 && scrolled.movingRight < 72 &&
+    scrolled.screenY >= alertBottom && scrolled.opacity > 0);
   await page.getByText("测试：作答未保存", {exact: true}).waitFor();
   await finish();
   const error = await page.getByText("测试：作答未保存", {exact: true}).boundingBox();
@@ -331,7 +352,7 @@ const {chromium}=require("playwright");
   await page.locator("#flashcard").waitFor({state: "visible"});
   await finish();
   assert.ok((await log()).some(([target]) => target === "review-empty"), "undo should animate the visible completion panel");
-  await checkCueFade("review-empty", 16);
+  await checkCueFade("review-empty", 1);
   const restored = await log();
   const toolbarIn = restored.find(([id]) => id === "review-toolbar");
   const fullToolbarHeight = parseFloat(toolbarIn[3]);

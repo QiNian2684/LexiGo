@@ -68,6 +68,7 @@ type wordCard struct {
 	RawEtymology         string `json:"rawEtymology,omitempty"`
 	PersonalNote         string `json:"personalNote"`
 	NoteClock            int64  `json:"noteClock,omitempty"`
+	Favorite             bool   `json:"favorite,omitempty"`
 	ECDICT               bool   `json:"ecdict,omitempty"`
 	WikiSource           string `json:"wikiSource,omitempty"`
 	ExampleBy            string `json:"exampleBy,omitempty"`
@@ -409,6 +410,8 @@ func (s *store) matching(selecting selection) []*wordCard {
 			matched = !card.Deleted && !card.Mastered
 		case "mastered":
 			matched = !card.Deleted && card.Mastered
+		case "favorite":
+			matched = !card.Deleted && card.Favorite
 		case "recent":
 			matched = !card.Deleted && card.AddedDay >= daysAgo(6)
 		case "forgotten":
@@ -470,6 +473,7 @@ type cardRow struct {
 	Meaning        string `json:"meaning"`
 	Lookup         string `json:"lookup"`
 	Mastered       bool   `json:"mastered"`
+	Favorite       bool   `json:"favorite,omitempty"`
 	Partial        bool   `json:"partial"`
 	Deleted        bool   `json:"deleted"`
 	Streak         int    `json:"streak"`
@@ -532,8 +536,9 @@ func (s *store) list(selecting selection, page int, all bool) listResult {
 			meaning = string(runes[:76]) + "…"
 		}
 		result.Rows = append(result.Rows, cardRow{
-			item.Key, item.Word, meaning, item.Lookup, item.Mastered, item.needsOnline(),
-			item.Deleted, item.Streak, item.LegacyStreak, item.LegacyMastered, item.LastTry, item.Forgot,
+			Key: item.Key, Word: item.Word, Meaning: meaning, Lookup: item.Lookup, Mastered: item.Mastered,
+			Favorite: item.Favorite, Partial: item.needsOnline(), Deleted: item.Deleted, Streak: item.Streak,
+			LegacyStreak: item.LegacyStreak, LegacyMastered: item.LegacyMastered, LastTry: item.LastTry, Forgot: item.Forgot,
 		})
 	}
 	return result

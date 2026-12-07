@@ -710,6 +710,25 @@ func (a *application) handler() http.Handler {
 		}
 		respond(w, 200, map[string]int{"count": count})
 	})
+	mux.HandleFunc("POST /api/favorite/{key}", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Favorite *bool `json:"favorite"`
+		}
+		if !requestJSON(w, r, 1024, &req) {
+			return
+		}
+		if req.Favorite == nil {
+			problem(w, 400, "请指定收藏状态。")
+			return
+		}
+		a.updateCard(w, r.PathValue("key"), func(c *wordCard) error {
+			if c.Deleted {
+				return errors.New("请先从回收站恢复这个单词。")
+			}
+			c.Favorite = *req.Favorite
+			return nil
+		})
+	})
 	mux.HandleFunc("POST /api/note/{key}", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Note  string `json:"note"`

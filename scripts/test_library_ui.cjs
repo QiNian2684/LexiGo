@@ -109,6 +109,12 @@ async function run(browser, viewport, android) {
     await post("/api/import", {...payload, token: preview.token});
     await css('nav button[data-view="library"]').click();
     await visible("共 2 个");
+    const backToTop = css("#library-top");
+    assert.equal(await backToTop.isVisible(), false, "a short list does not need a floating button");
+    await choose("filter", "已收藏");
+    await visible("还没有收藏的单词");
+    await css("#library-empty-action").click();
+    await visible("共 2 个");
     assert.equal(await css("#word-list input[type=checkbox]:visible").count(), 0);
     if (android) {
       const card = css(".word-main").first();
@@ -282,8 +288,32 @@ async function run(browser, viewport, android) {
       await page.waitForFunction(rendered => document.querySelector("#word-list").childElementCount === rendered, rendered);
     }
     const offset = await css(".shell").evaluate(shell => shell.scrollTop);
+    await backToTop.waitFor({state: "visible"});
+    const topButtonBox = await backToTop.boundingBox();
+    assert.ok(topButtonBox.x > viewport.width * .7 && topButtonBox.y > viewport.height * .65);
+    if (android) {
+      const nav = await css(".sidebar").boundingBox();
+      assert.ok(topButtonBox.y + topButtonBox.height < nav.y, "the floating button must stay above Android navigation");
+      await backToTop.tap();
+    } else {
+      await page.emulateMedia({reducedMotion: "no-preference"});
+      await backToTop.press("Enter");
+    }
+    await page.waitForFunction(() => document.querySelector(".shell").scrollTop === 0);
+    await backToTop.waitFor({state: "hidden"});
+    assert.equal(await page.evaluate(() => document.activeElement.id), "library-title");
+    await visible("共 124 个");
+    await css(".shell").evaluate((shell, offset) => shell.scrollTo({top: offset, behavior: "instant"}), offset);
+    const pageShift = !android && page.waitForFunction(() => document.body.dataset.view === "settings" &&
+      document.documentElement.style.getPropertyValue("--page-shift") === "16px");
     await css('nav button[data-view="settings"]').click();
     await css("#daily-goal").waitFor({state:"visible"});
+    if (!android) {
+      await pageShift;
+      await page.waitForFunction(() => !document.querySelector(".shell").classList.contains("page-capture"));
+      await page.emulateMedia({reducedMotion: "reduce"});
+    }
+    assert.equal(await backToTop.isVisible(), false);
     assert.equal(await css("#first-review-mode").count(), 0);
     const saved = page.waitForResponse(response => response.url().endsWith("/api/settings") && response.status() === 200);
     await css("#daily-goal").fill("4");
@@ -310,6 +340,54 @@ async function run(browser, viewport, android) {
     await css('nav button[data-view="review"]').click();
     assert.equal(await css("#card-direct-actions").isVisible(), false, "no actions before studying");
     await css("#start-review").click();
+    const favorite = css("#favorite-toggle");
+    await favorite.waitFor({state: "visible"});
+    const starredWord = await css("#word").innerText();
+    const activateStar = () => android ? favorite.tap() : favorite.press("Enter");
+    const favoriteFill = () => favorite.locator(".icon").evaluate(icon => getComputedStyle(icon).fill);
+    assert.equal(await favorite.getAttribute("aria-pressed"), "false");
+    assert.equal(await favoriteFill(), "none");
+    let finishFavorite;
+    const heldFavorite = new Promise(resolve => { finishFavorite = resolve; });
+    const holdFavorite = async route => { await heldFavorite; await route.continue(); };
+    const favoriteRoute = "**/api/favorite/*";
+    await page.route(favoriteRoute, holdFavorite);
+    try {
+      const writing = page.waitForRequest(favoriteRoute);
+      await activateStar();
+      assert.deepEqual((await writing).postDataJSON(), {favorite: true});
+      assert.equal(await favorite.getAttribute("aria-pressed"), "true");
+      assert.notEqual(await favoriteFill(), "none");
+      await css('nav button[data-view="library"]').click();
+      assert.equal(await css("#review-view").isVisible(), true, "leaving for the library should wait for the saved star");
+    } finally {
+      finishFavorite();
+      await page.unroute(favoriteRoute, holdFavorite);
+    }
+    await visible("共 124 个");
+    await choose("filter", "已收藏");
+    await visible("共 1 个");
+    assert.equal(await css("#word-list h3 > span").first().innerText(), starredWord);
+    await choose("filter", "全部单词");
+    await visible("共 124 个");
+    await css('nav button[data-view="review"]').click();
+    await page.waitForFunction(() => document.body.dataset.view === "review" && !pendingNavigation);
+    assert.equal(await favorite.getAttribute("aria-pressed"), "true");
+    const rejectFavorite = route => route.fulfill({status: 503, json: {error: "收藏保存失败"}});
+    await page.route(favoriteRoute, rejectFavorite);
+    await activateStar();
+    await css("#review-error").getByText("收藏保存失败").waitFor({state: "visible"});
+    await page.unroute(favoriteRoute, rejectFavorite);
+    assert.equal(await favorite.getAttribute("aria-pressed"), "true", "a failed write should restore the saved star");
+    if (android) await favorite.tap();
+    else {
+      await favorite.click();
+      assert.equal(await page.evaluate(() => document.activeElement.id), "review-view",
+        "clicking the star should return focus to Windows review shortcuts");
+    }
+    await page.waitForFunction(() => document.querySelector("#favorite-toggle").getAttribute("aria-pressed") === "false" &&
+      !document.querySelector("#favorite-toggle").hasAttribute("aria-disabled"));
+    assert.equal(await favoriteFill(), "none");
     const bar = css("#card-direct-actions");
     const bounds = id => css(id).evaluate(node => {
       const {x, y, width, height} = node.getBoundingClientRect();
@@ -419,10 +497,29 @@ async function run(browser, viewport, android) {
     const correct = await submitReview("#pass", android ? undefined : "2");
     assert.equal(correct.request.masterWord, false);
     assert.equal(correct.result.graduated, false);
+    if (!android) {
+      await page.emulateMedia({reducedMotion: "no-preference"});
+      await css("#swipe-content").evaluate(card => {
+        window.cardMotion = [];
+        const animate = card.animate;
+        card.animate = function (frames, options) {
+          window.cardMotion.push(frames);
+          return animate.call(this, frames, options);
+        };
+      });
+    }
     const today = await submitReview("#pass-today");
     assert.equal(today.request.passToday, true);
     assert.equal(today.result.dayPassed, true);
     assert.equal(today.result.graduated, false);
+    if (!android) {
+      await page.waitForFunction(() => !document.querySelector("#review-frame").hasAttribute("aria-busy"));
+      const frames = await page.evaluate(() => window.cardMotion);
+      assert.equal(frames.length, 2, "Windows should animate both halves of a card switch");
+      assert.match(frames[0].at(-1).transform, /^translateX\(-/);
+      assert.equal(frames[1][0].transform, "translateX(24px)");
+      await page.emulateMedia({reducedMotion: "reduce"});
+    }
     await css('nav button[data-view="add"]').click();
     // A failed write keeps the CSV and confirmation available. A committed
     // write closes the dialog even if either independent refresh fails.
@@ -631,7 +728,7 @@ async function run(browser, viewport, android) {
       }
     }
     assert.deepEqual(failures, []);
-    console.log(`Library UI PASS (${viewport.width}px): continuous scrolling, selection, per-batch relearning, study settings, mastery actions, import, and restore recovery.`);
+    console.log(`Library UI PASS (${viewport.width}px): favorites, back to top, continuous scrolling, selection, per-batch relearning, study settings, mastery actions, import, and restore recovery.`);
   } finally {
     await context?.close();
     app.kill();

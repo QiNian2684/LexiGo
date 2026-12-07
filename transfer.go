@@ -21,7 +21,8 @@ import (
 
 const (
 	transferFormat                 = "wordreview.learning-state"
-	transferVersion                = 9
+	transferVersion                = 10
+	transferVersionWithChoices     = 9
 	transferVersionWithRelearnDay  = 8
 	transferVersionWithAssociation = 7
 	transferVersionWithFirstTry    = 6
@@ -143,7 +144,7 @@ func (s *store) transferBytes(now time.Time) ([]byte, error) {
 		version = transferVersionWithRelearnDay
 	}
 	if payload.Database.Settings.RelearnDefaultOnce {
-		version = transferVersion
+		version = transferVersionWithChoices
 	}
 	for _, item := range payload.Database.Events {
 		if item.Before == nil {
@@ -153,16 +154,19 @@ func (s *store) transferBytes(now time.Time) ([]byte, error) {
 			version = max(version, transferVersionWithRelearnDay)
 		}
 		if item.Before.RelearnPending {
-			version = transferVersion
+			version = transferVersionWithChoices
 		}
 	}
 	for _, card := range payload.Database.Words {
+		if card.Favorite {
+			version = transferVersion
+			break
+		}
 		if card.RelearnDay != "" {
 			version = max(version, transferVersionWithRelearnDay)
 		}
 		if card.RelearnPending {
-			version = transferVersion
-			break
+			version = transferVersionWithChoices
 		}
 	}
 	file, err := json.Marshal(transferEnvelope{transferFormat, version, hex.EncodeToString(digest[:]), raw})

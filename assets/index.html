@@ -68,6 +68,9 @@
       </section>
       <article class="review-card" id="flashcard" hidden>
         <div class="swipe-content" id="swipe-content"><div class="card-front">
+          <button class="icon-button favorite-toggle" type="button" id="favorite-toggle" aria-label="收藏单词" aria-pressed="false" title="收藏单词">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#star"/></svg>
+          </button>
           <h2 class="english-word" id="word" lang="en"></h2>
           <p class="streak" id="streak" hidden></p>
           <div class="review-controls">
@@ -186,7 +189,7 @@
 
     <section id="library-view" aria-labelledby="library-title" hidden>
       <header class="page-heading">
-        <h1 id="library-title">词库</h1>
+        <h1 id="library-title" tabindex="-1">词库</h1>
         <button class="button primary" type="button" id="open-add"><svg class="icon" aria-hidden="true"><use href="/icons.svg#add"/></svg>添加单词</button>
       </header>
       <div class="card library">
@@ -197,6 +200,7 @@
           </label>
           <select id="filter" aria-label="筛选词库" data-styled>
             <option value="">全部单词</option>
+            <option value="favorite">已收藏</option>
             <option value="active">复习中</option>
             <option value="mastered">已掌握</option>
             <option value="recent">最近添加</option>
@@ -427,6 +431,9 @@
       </footer>
     </section>
   </main>
+  <button class="icon-button library-top" type="button" id="library-top" aria-label="返回词库顶部" title="返回顶部" inert>
+    <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up"/></svg>
+  </button>
 
   <dialog id="guide-dialog" aria-labelledby="guide-title">
     <form id="guide-form" class="dialog-form">
@@ -510,7 +517,7 @@
           <h3 id="guide-library"><svg class="icon" aria-hidden="true"><use href="/icons.svg#library"/></svg>查词与管理词库</h3>
           <div class="guide-layout">
             <div>
-              <p><strong>找到目标词。</strong> 搜索单词拼写或中文释义，也可以用筛选和排序缩小范围。往下滚动可继续浏览全部结果。<span id="guide-preview-tip">把鼠标停在词条上可预览详情。</span></p>
+              <p><strong>找到目标词。</strong> 搜索单词拼写或中文释义，也可以用筛选和排序缩小范围。在单词卡右上角点亮星星后，可用「已收藏」筛选。往下滚动可继续浏览全部结果，点击右下角的箭头可回到顶部。<span id="guide-preview-tip">把鼠标停在词条上可预览详情。</span></p>
               <p><strong>记录自己的记法。</strong> 展开复习卡后，可以在「我的备注」写联想、易混点或例句。通过「编辑卡片资料」也能补充释义、音标和例句。编辑会自动保存。</p>
               <p><strong>处理词条。</strong> 词条右侧的更多菜单里可以查看学习历史或重新学习。点击「多选」或在 Android 长按词条进入多选。要重学错得最多的 50 个词，先按错次从多到少排序，再用「选择范围」选前 50 个，最后点「批量操作 → 重新学习」。选择范围覆盖当前全部结果，Android 返回键可退出多选。</p>
               <p>内置词典可离线使用。如果词条缺少资料，可以在设置开启联网补充。</p>
