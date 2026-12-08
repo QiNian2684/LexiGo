@@ -1,10 +1,149 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestBulkRelearnStartsOverWithinDailyLimit(t *testing.T) {
+	s, path := newTestStore(t)
+	const day, yesterday = "2026-12-08", "2026-12-07"
+	const earlierWords, importedWords, limit = 104, 312, 200
+	wordList := func(prefix string, count int) string {
+		words := make([]string, count)
+		for i := range words {
+			words[i] = fmt.Sprintf("%s%c%c", prefix, 'a'+i/26, 'a'+i%26)
+		}
+		return strings.Join(words, ",")
+	}
+	setTestGoal(t, s, day, 6, 125)
+	earlier := importTest(t, s, yesterday, wordList("earlier", earlierWords))
+	for range earlierWords {
+		nextVote(t, s, day, true)
+	}
+	today := importTest(t, s, day, wordList("today", importedWords))
+	for range importedWords {
+		masterCurrentWord(t, s, day)
+	}
+	if state := s.review(day); state.TaskDone != earlierWords+importedWords || state.Due != 0 {
+		t.Fatalf("initial work should be complete: %+v", state)
+	}
+	if count, err := s.batch(day, selection{All: true}, "reset", relearnOneAnswer); err != nil || count != earlierWords+importedWords {
+		t.Fatalf("reset all words: %d, %v", count, err)
+	}
+	settings := s.db.Settings
+	settings.Limit, settings.DailyGoal = limit, 3
+	state, err := s.changeSettings(day, settings)
+	if err != nil || state.TaskDone != 0 || state.TaskTotal != limit || state.Due != limit || state.Mastered != 0 {
+		t.Fatalf("new cycle should start at 0/%d: %+v, %v", limit, state, err)
+	}
+	plan := s.planReview(day)
+	admitted := planNames(plan.old)
+	importOrder := append(slices.Clone(earlier.Keys), today.Keys...)
+	if len(admitted) != limit || slices.Equal(admitted, importOrder[:limit]) ||
+		slices.ContainsFunc(admitted, func(key string) bool { return !s.db.Words[key].RelearnPending }) {
+		t.Fatal("the daily selection should draw from the shuffled relearning queue")
+	}
+	if err := s.io.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.io.Close()
+	if withoutRestart := planNames(reopened.planReview(day).old); !slices.Equal(withoutRestart, admitted) {
+		t.Fatal("reopening changed today's relearning selection")
+	}
+	for i := range limit {
+		face := reopened.review(day).Current
+		if face == nil || !face.Relearning || face.DailyTarget != 1 || !slices.Contains(admitted, face.Key) {
+			t.Fatalf("unexpected card at position %d: %+v", i+1, face)
+		}
+		if result := nextVote(t, reopened, day, true); !result.DayPassed || result.Graduated ||
+			result.TaskDone != i+1 || result.TaskTotal != limit {
+			t.Fatalf("one answer should complete one scheduled word: %+v", result)
+		}
+	}
+	if state := reopened.review(day); state.Current != nil || state.Due != 0 || state.TaskDone != limit ||
+		state.Reviewed != earlierWords+importedWords {
+		t.Fatalf("the rest of the batch should wait for another day: %+v", state)
+	}
+	if next := reopened.review("2026-12-09"); next.TaskTotal != limit || next.Current == nil ||
+		!next.Current.Relearning || next.Current.DailyTarget != 1 || slices.Contains(admitted, next.Current.Key) {
+		t.Fatalf("remaining words should keep their first-day choice: %+v", next)
+	}
+}
+
+func TestPartialRelearnKeepsUnselectedReviewSlots(t *testing.T) {
+	s, _ := newTestStore(t)
+	const day = "2026-12-08"
+	setTestGoal(t, s, day, 6, 2)
+	importTest(t, s, "2026-12-07", "apple, banana, cherry, date, elderberry")
+	nextVote(t, s, day, true)
+	nextVote(t, s, day, false)
+	if count, err := s.batch(day, selection{Keys: []string{"apple", "cherry", "date"}}, "reset", relearnOneAnswer); err != nil || count != 3 {
+		t.Fatalf("reschedule selected words: %d, %v", count, err)
+	}
+	plan := s.planReview(day)
+	if plan.state.TaskTotal != 2 || plan.state.TaskDone != 0 || len(plan.old) != 1 ||
+		!slices.Contains([]string{"apple", "cherry", "date"}, plan.old[0].Key) ||
+		!slices.Equal(planNames(plan.repeats), []string{"banana"}) {
+		t.Fatalf("selected words must share the quota with the unfinished review: %+v", plan.state)
+	}
+}
+
+func TestTransferRebuildsAnOldRelearnQueue(t *testing.T) {
+	s, _ := newTestStore(t)
+	const day = "2026-12-08"
+	when := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	setTestGoal(t, s, day, 6, 2)
+	importTest(t, s, day, "apple, banana, cherry, date")
+	if _, err := s.batch(day, selection{All: true}, "reset", relearnOneAnswer); err != nil {
+		t.Fatal(err)
+	}
+	// Older resets could leave a priority flag from reimporting the word.
+	s.db.Words["apple"].ExtraDay = day
+	oldTask := s.captureTaskRules(day, reviewRulesBeforeRelearnLimit)
+	currentTask := s.captureTask(day)
+	if len(oldTask.Pending) != 4 || len(currentTask.Pending) != 2 {
+		t.Fatalf("unexpected queue sizes: old=%v current=%v", oldTask.Pending, currentTask.Pending)
+	}
+	raw, err := json.Marshal(transferPayload{
+		CreatedAt: when, DayEnds: s.db.nextStudyDay(when), Database: s.db, Task: oldTask,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFile, err := json.Marshal(transferEnvelope{
+		Format: transferFormat, Version: transferVersionWithChoices,
+		SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Payload: raw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := parseTransfer(oldFile)
+	if err != nil || !old.Task.matchesQueue(currentTask) || old.Database.Words["apple"].ExtraDay != day {
+		t.Fatalf("old data should open with the corrected queue: %+v, %v", old.Task, err)
+	}
+	file, err := s.transferBytes(when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope transferEnvelope
+	if err := json.Unmarshal(file, &envelope); err != nil || envelope.Version != transferVersionWithRelearnQueue {
+		t.Fatalf("the changed queue needs the new transfer version: %d, %v", envelope.Version, err)
+	}
+	updated, err := parseTransfer(file)
+	if err != nil || !updated.Task.matchesQueue(currentTask) {
+		t.Fatalf("new transfers should preserve the corrected queue: %+v, %v", updated.Task, err)
+	}
+}
 
 func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 	s, path := newTestStore(t)

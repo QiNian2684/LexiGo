@@ -20,16 +20,18 @@ import (
 )
 
 const (
-	transferFormat                 = "wordreview.learning-state"
-	transferVersion                = 10
-	transferVersionWithChoices     = 9
-	transferVersionWithRelearnDay  = 8
-	transferVersionWithAssociation = 7
-	transferVersionWithFirstTry    = 6
-	transferVersionWithoutFirstTry = 5
-	maxTransfer                    = 128 << 20
-	studyFileExt                   = ".lexi"
-	studyFileMIME                  = "application/octet-stream"
+	transferFormat                  = "wordreview.learning-state"
+	transferVersion                 = transferVersionWithRelearnQueue
+	transferVersionWithRelearnQueue = 11
+	transferVersionWithFavorites    = 10
+	transferVersionWithChoices      = 9
+	transferVersionWithRelearnDay   = 8
+	transferVersionWithAssociation  = 7
+	transferVersionWithFirstTry     = 6
+	transferVersionWithoutFirstTry  = 5
+	maxTransfer                     = 128 << 20
+	studyFileExt                    = ".lexi"
+	studyFileMIME                   = "application/octet-stream"
 )
 
 type transferEnvelope struct {
@@ -80,11 +82,11 @@ type transferSummary struct {
 }
 
 func (s *store) captureTask(day string) transferTask {
-	return s.captureTaskRules(day, false)
+	return s.captureTaskRules(day, reviewRulesCurrent)
 }
 
-func (s *store) captureTaskRules(day string, legacy bool) transferTask {
-	plan := s.planReviewRules(day, legacy)
+func (s *store) captureTaskRules(day string, rules reviewRules) transferTask {
+	plan := s.planReviewRules(day, rules)
 	task := transferTask{Day: day, Pending: []uint64{}, Passed: []uint64{}, Ranked: []uint64{}, Reviewed: plan.state.Reviewed}
 	for _, group := range [][]*wordCard{plan.old, plan.new, plan.extras, plan.repeats, plan.recall} {
 		for _, card := range group {
@@ -100,7 +102,7 @@ func (s *store) captureTaskRules(day string, legacy bool) transferTask {
 			task.Passed = append(task.Passed, card.ID)
 		}
 	}
-	if card := s.pinnedCard(day); !legacy && card != nil && (!s.presented.recall || slices.Contains(plan.recall, card)) {
+	if card := s.pinnedCard(day); rules != reviewRulesLegacy && card != nil && (!s.presented.recall || slices.Contains(plan.recall, card)) {
 		task.Current = card.ID
 		task.CurrentRecall = s.presented.recall
 	}
@@ -116,6 +118,19 @@ func (s *store) captureTaskRules(day string, legacy bool) transferTask {
 		})
 	}
 	return task
+}
+
+func (task transferTask) matchesQueue(other transferTask) bool {
+	return slices.Equal(task.Pending, other.Pending) && slices.Equal(task.Passed, other.Passed) &&
+		task.Reviewed == other.Reviewed && task.Current == other.Current && task.CurrentRecall == other.CurrentRecall
+}
+
+func (task transferTask) display() reviewDisplay {
+	ranks := make(map[uint64]int, len(task.Ranked))
+	for i, id := range task.Ranked {
+		ranks[id] = i + 1
+	}
+	return reviewDisplay{day: task.Day, ranks: ranks}
 }
 
 // Caller holds the store lock while the live database is marshalled.
@@ -159,7 +174,7 @@ func (s *store) transferBytes(now time.Time) ([]byte, error) {
 	}
 	for _, card := range payload.Database.Words {
 		if card.Favorite {
-			version = transferVersion
+			version = transferVersionWithFavorites
 			break
 		}
 		if card.RelearnDay != "" {
@@ -168,6 +183,10 @@ func (s *store) transferBytes(now time.Time) ([]byte, error) {
 		if card.RelearnPending {
 			version = transferVersionWithChoices
 		}
+	}
+	if slices.ContainsFunc(s.db.Events, func(item event) bool { return item.Kind == "reset" && !item.Legacy }) &&
+		!payload.Task.matchesQueue(s.captureTaskRules(day, reviewRulesBeforeRelearnLimit)) {
+		version = transferVersionWithRelearnQueue
 	}
 	file, err := json.Marshal(transferEnvelope{transferFormat, version, hex.EncodeToString(digest[:]), raw})
 	if len(file) > maxTransfer {
@@ -208,6 +227,12 @@ func parseTransfer(file []byte) (transferPayload, error) {
 		return transferPayload{}, errors.New("文件中的日期、词库或学习记录无效。")
 	}
 	p.legacy = envelope.Version == 1
+	rules := reviewRulesCurrent
+	if p.legacy {
+		rules = reviewRulesLegacy
+	} else if envelope.Version < transferVersionWithRelearnQueue {
+		rules = reviewRulesBeforeRelearnLimit
+	}
 	local := p.CreatedAt.In(time.FixedZone("", p.Offset))
 	day := p.Database.studyDay(local)
 	if p.legacy {
@@ -225,11 +250,13 @@ func parseTransfer(file []byte) (transferPayload, error) {
 	if p.Task.Day != day {
 		return transferPayload{}, errors.New("文件中的学习日与导出时间不符。")
 	}
-	expected := check.captureTaskRules(day, p.legacy)
-	if !slices.Equal(expected.Pending, p.Task.Pending) || !slices.Equal(expected.Passed, p.Task.Passed) ||
-		expected.Reviewed != p.Task.Reviewed || expected.Current != p.Task.Current ||
-		expected.CurrentRecall != p.Task.CurrentRecall || !validRanks(p.Task.Pending, p.Task.Ranked) {
+	expected := check.captureTaskRules(day, rules)
+	if !p.Task.matchesQueue(expected) || !validRanks(p.Task.Pending, p.Task.Ranked) {
 		return transferPayload{}, errors.New("文件中的复习队列与学习记录不一致。")
+	}
+	if rules == reviewRulesBeforeRelearnLimit {
+		check.display = p.Task.display()
+		p.Task = check.captureTask(day)
 	}
 	return p, nil
 }
@@ -354,11 +381,7 @@ func (a *application) commitTransfer(w http.ResponseWriter, r *http.Request) {
 		a.resetTranslationQueueLocked()
 		a.paused = time.Time{}
 		if a.store.db.studyDay(now) == draft.payload.Task.Day {
-			ranks := make(map[uint64]int, len(draft.payload.Task.Ranked))
-			for i, id := range draft.payload.Task.Ranked {
-				ranks[id] = i + 1
-			}
-			a.store.display = reviewDisplay{day: draft.payload.Task.Day, ranks: ranks}
+			a.store.display = draft.payload.Task.display()
 			for _, card := range a.store.db.Words {
 				if card.ID == draft.payload.Task.Current {
 					a.store.presented = presentedCard{draft.payload.Task.Day, card.Key, card.Order, draft.payload.Task.CurrentRecall}

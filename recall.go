@@ -133,6 +133,7 @@ func (p *reviewPlan) addLegacyRecall(db database) {
 	pending := make(map[uint64]*wordCard)
 	for _, card := range db.Words {
 		if !card.Deleted && card.DailyDay <= p.state.Date && !card.passedOn(p.state.Date) &&
+			p.session.manualReset[card.ID] != p.state.Date &&
 			!ordinary[card.ID] && !p.session.recalled[card.ID] {
 			pending[card.ID] = card
 		}

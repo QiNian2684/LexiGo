@@ -1814,7 +1814,7 @@ async function confirmAction(event) {
 async function batchAction(action, items, words) {
   const actions = {
     remove: ["移入回收站", "词条、备注和学习历史会一并移入回收站，可以恢复。"],
-    reset: ["重新学习", "所选词的记忆进度和掌握状态将清零。词条、备注和答题历史会保留。"],
+    reset: ["重新学习", "所选词的记忆进度和掌握状态将清零。多词会打乱顺序，再按每日额度分批安排。词条、备注和答题历史会保留。"],
     restore: ["恢复词条", "卡片会恢复到词库，保留移入回收站前的学习进度。"],
     retry: ["联网补缺", "词典只填写空白字段。"],
   };

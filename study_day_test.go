@@ -143,7 +143,7 @@ func TestLegacyTransferQueueStillImports(t *testing.T) {
 	when := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
 	importTest(t, s, day, numberedWords("fresh", 30))
 	payload := transferPayload{CreatedAt: when, DayEnds: time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC),
-		Database: s.db, Task: s.captureTaskRules(day, true)}
+		Database: s.db, Task: s.captureTaskRules(day, reviewRulesLegacy)}
 	content, _ := json.Marshal(payload)
 	checksum := sha256.Sum256(content)
 	file, _ := json.Marshal(transferEnvelope{transferFormat, 1, fmt.Sprintf("%x", checksum), content})

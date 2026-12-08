@@ -143,6 +143,7 @@ func (s *store) reset(card *wordCard, day string, extra bool) {
 	card.RelearnDay, card.RelearnPending = "", false
 	card.RepeatAt, card.RetryGap = 0, 0
 	card.LegacyMastered = false
+	card.ExtraDay = ""
 	if extra {
 		card.ExtraDay = day
 	}
@@ -182,7 +183,8 @@ func (s *store) recordVote(day, key string, version int, order uint64, remembere
 	s.advance(card)
 	session := plan.session
 	now := time.Now().UTC()
-	entry := event{Day: day, OccurredAt: &now, Card: card.ID, Word: card.Word, Tick: card.Order, Before: &before, Extra: card.ExtraDay == day, Recall: state.Current.Recall,
+	entry := event{Day: day, OccurredAt: &now, Card: card.ID, Word: card.Word, Tick: card.Order, Before: &before,
+		Extra: card.ExtraDay == day && session.manualReset[card.ID] != day, Recall: state.Current.Recall,
 		Waiting:      hold && !remembered,
 		RecallAnswer: state.Current.RecallPending && !(purpose == finishDay && state.Current.RecallRetesting)}
 	if entry.Recall {
@@ -602,6 +604,11 @@ func (s *store) batch(day string, input selection, action string, firstDay relea
 		s.db.NextOrder, s.db.Events = oldOrder, s.db.Events[:count]
 		s.db.Settings.RelearnDefaultOnce = previousDefault
 		return 0, err
+	}
+	if action == "reset" {
+		for _, card := range cards {
+			delete(s.display.ranks, card.ID)
+		}
 	}
 	return len(cards), nil
 }

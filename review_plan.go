@@ -57,18 +57,22 @@ type attendance struct {
 	regular        map[uint64]bool
 	credited       map[uint64]bool
 	imports        map[uint64]bool
+	manualReset    map[uint64]string
 	votes          int
 	recent         [repeatGapDeadline]uint64
 }
 
 func (s *store) attendance(day string) attendance {
-	return s.attendanceSince(day, "", nil)
+	return s.attendanceSince(day, "", nil, true)
 }
 
-func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch) attendance {
+func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch, useResetQueue bool) attendance {
 	result := attendance{
 		lastShown: make(map[uint64]int), reviewed: make(map[uint64]bool),
 		regular: make(map[uint64]bool), credited: make(map[uint64]bool), imports: make(map[uint64]bool),
+	}
+	if useResetQueue {
+		result.manualReset = make(map[uint64]string)
 	}
 	if batch != nil {
 		result.recallProgress = make(map[uint64]recallProgress, len(batch.Cards))
@@ -82,6 +86,22 @@ func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch) atte
 	for _, item := range s.db.Events {
 		if item.Legacy || item.Undone || item.Practice {
 			continue
+		}
+		if useResetQueue && item.Day <= day {
+			switch item.Kind {
+			case "reset":
+				result.manualReset[item.Card] = item.Day
+				if item.Day == day {
+					// A manual reset starts a new queue position. The earlier
+					// answers still count in the day's history and credit.
+					delete(result.lastShown, item.Card)
+					delete(result.regular, item.Card)
+					delete(result.imports, item.Card)
+					delete(result.recallProgress, item.Card)
+				}
+			case "add", "reimport":
+				delete(result.manualReset, item.Card)
+			}
 		}
 		answer := item.Kind == "yes" || item.Kind == "no"
 		if result.recalled != nil && answer && item.Day >= recallFrom && item.Day <= day {
@@ -112,7 +132,7 @@ func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch) atte
 		if item.Credit {
 			result.credited[item.Card] = true
 		}
-		if result.lastShown[item.Card] == 0 && !item.Extra {
+		if result.lastShown[item.Card] == 0 && (!item.Extra || result.manualReset[item.Card] == day) {
 			result.regular[item.Card] = true
 		}
 		result.lastShown[item.Card] = result.votes
@@ -162,11 +182,20 @@ func importOrder(a, b *wordCard) bool {
 	return a.ID < b.ID
 }
 
+type reviewRules uint8
+
+const (
+	reviewRulesLegacy reviewRules = iota
+	reviewRulesBeforeRelearnLimit
+	reviewRulesCurrent
+)
+
 func (s *store) planReview(day string) reviewPlan {
-	return s.planReviewRules(day, false)
+	return s.planReviewRules(day, reviewRulesCurrent)
 }
 
-func (s *store) planReviewRules(day string, legacy bool) reviewPlan {
+func (s *store) planReviewRules(day string, rules reviewRules) reviewPlan {
+	legacy := rules == reviewRulesLegacy
 	recallFrom := ""
 	var batch *recallBatch
 	if !legacy && s.db.RecallBatch.available(day) {
@@ -175,7 +204,7 @@ func (s *store) planReviewRules(day string, legacy bool) reviewPlan {
 			batch = s.db.RecallBatch
 		}
 	}
-	session := s.attendanceSince(day, recallFrom, batch)
+	session := s.attendanceSince(day, recallFrom, batch, rules == reviewRulesCurrent)
 	plan := reviewPlan{
 		state:   reviewState{Date: day, Exam: countdown(day, s.db.Settings.ExamDate), Settings: s.db.Settings, Reviewed: len(session.reviewed)},
 		session: session,
@@ -183,22 +212,24 @@ func (s *store) planReviewRules(day string, legacy bool) reviewPlan {
 	usedNew := 0
 	usedOld := 0
 	freshCount := 0
+	hasQueuedRelearn := false
 	yesterday := priorStudyDay(day)
 	pinned := s.pinnedCard(day)
 	if s.presented.recall {
 		pinned = nil
 	}
 	for _, card := range s.db.Words {
+		resetToday := session.manualReset[card.ID] == day
+		fresh := !resetToday && (card.AddedDay == day || session.imports[card.ID])
 		if card.AddedDay == day && session.regular[card.ID] {
 			usedNew++
 		}
 		if card.Deleted {
-			if session.regular[card.ID] && card.AddedDay != day && !session.imports[card.ID] {
+			if session.regular[card.ID] && !fresh {
 				usedOld++
 			}
 			continue
 		}
-		fresh := card.AddedDay == day || session.imports[card.ID]
 		if fresh {
 			freshCount++
 		} else if session.regular[card.ID] {
@@ -219,12 +250,13 @@ func (s *store) planReviewRules(day string, legacy bool) reviewPlan {
 			plan.repeats = append(plan.repeats, card)
 		case !legacy && fresh:
 			plan.new = append(plan.new, card)
-		case card.ExtraDay == day:
+		case card.ExtraDay == day && !resetToday:
 			plan.extras = append(plan.extras, card)
-		case card.AddedDay == day:
+		case card.AddedDay == day && !resetToday:
 			plan.new = append(plan.new, card)
 		default:
 			plan.old = append(plan.old, card)
+			hasQueuedRelearn = hasQueuedRelearn || (card.DailyDay == "" && session.manualReset[card.ID] != "")
 		}
 	}
 	sort.Slice(plan.old, func(i, j int) bool {
@@ -232,6 +264,27 @@ func (s *store) planReviewRules(day string, legacy bool) reviewPlan {
 		if !legacy {
 			if a == pinned || b == pinned {
 				return a == pinned && b != pinned
+			}
+			if hasQueuedRelearn {
+				aCarry := a.DailyDay == yesterday && !a.passedOn(yesterday)
+				bCarry := b.DailyDay == yesterday && !b.passedOn(yesterday)
+				if aCarry != bCarry {
+					return aCarry
+				}
+				aRelearn := a.DailyDay == "" && session.manualReset[a.ID] != ""
+				bRelearn := b.DailyDay == "" && session.manualReset[b.ID] != ""
+				if aRelearn != bRelearn {
+					return aRelearn
+				}
+				if aRelearn {
+					// Shuffle before applying the quota. The saved order
+					// changes on reset and remains stable until study.
+					aRank := rand.NewPCG(a.ID, a.Order).Uint64()
+					bRank := rand.NewPCG(b.ID, b.Order).Uint64()
+					if aRank != bRank {
+						return aRank < bRank
+					}
+				}
 			}
 			if (a.DailyDay == yesterday) != (b.DailyDay == yesterday) {
 				return a.DailyDay == yesterday
