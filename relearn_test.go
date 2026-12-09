@@ -74,9 +74,67 @@ func TestBulkRelearnStartsOverWithinDailyLimit(t *testing.T) {
 		state.Reviewed != earlierWords+importedWords {
 		t.Fatalf("the rest of the batch should wait for another day: %+v", state)
 	}
-	if next := reopened.review("2026-12-09"); next.TaskTotal != limit || next.Current == nil ||
-		!next.Current.Relearning || next.Current.DailyTarget != 1 || slices.Contains(admitted, next.Current.Key) {
-		t.Fatalf("remaining words should keep their first-day choice: %+v", next)
+	next := reopened.planReview("2026-12-09")
+	if next.state.TaskTotal != 2*limit || len(next.old) != 2*limit ||
+		slices.ContainsFunc(next.old, func(card *wordCard) bool {
+			return card.RelearnPending == slices.Contains(admitted, card.Key)
+		}) {
+		t.Fatalf("yesterday's unmastered words should return with a new batch that keeps its first-day choice: %+v", next.state)
+	}
+}
+
+func TestDailyNewWordLimitAddsTenRelearnReviews(t *testing.T) {
+	s, path := newTestStore(t)
+	const first, second, third = "2026-12-09", "2026-12-10", "2026-12-11"
+	const limit, misses, remaining = 200, 10, 16
+	options := s.db.Settings
+	options.Limit, options.Goal, options.DailyGoal = limit, 1, 3
+	if _, err := s.changeSettings(first, options); err != nil {
+		t.Fatal(err)
+	}
+	importTest(t, s, "2026-12-08", numberedWords("relearn", 2*limit+remaining))
+	if _, err := s.batch(first, selection{All: true}, "reset", relearnOneAnswer); err != nil {
+		t.Fatal(err)
+	}
+	missed := make(map[string]bool)
+	for range limit + misses*3 {
+		state := s.review(first)
+		if state.Current == nil {
+			t.Fatalf("the first-day queue ended early: %+v", state)
+		}
+		key := state.Current.Key
+		miss := state.Current.CanMaster && len(missed) < misses
+		if miss {
+			missed[key] = true
+		}
+		if got := nextVote(t, s, first, !miss); got.TaskTotal != limit ||
+			(miss && (got.DailyTarget != 3 || got.DayPassed)) || (missed[key] && got.Graduated) {
+			t.Fatalf("incorrect first-day result for %s: %+v", key, got)
+		}
+	}
+	if state := s.review(first); state.TaskDone != limit || state.Current != nil || state.Mastered != limit-misses {
+		t.Fatalf("first day should finish 200 words with ten still unmastered: %+v", state)
+	}
+	if err := s.io.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.io.Close()
+	for i := range limit + misses {
+		state := reopened.review(second)
+		if state.TaskDone != i || state.TaskTotal != limit+misses || state.Current == nil ||
+			state.Current.Relearning == missed[state.Current.Key] {
+			t.Fatalf("second day should keep every review alongside 200 new words: %+v", state)
+		}
+		if got := nextVote(t, reopened, second, true); !got.Graduated {
+			t.Fatalf("the first correct answer should master either type of word: %+v", got)
+		}
+	}
+	if state := reopened.review(third); state.TaskTotal != remaining {
+		t.Fatalf("only the unstarted words should be scheduled on day three: %+v", state)
 	}
 }
 
@@ -145,7 +203,7 @@ func TestTransferRebuildsAnOldRelearnQueue(t *testing.T) {
 	}
 }
 
-func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
+func TestManualRelearnRetryOnFirstReviewDay(t *testing.T) {
 	s, path := newTestStore(t)
 	const resetDay, firstDay, secondDay = "2026-12-01", "2026-12-03", "2026-12-04"
 	importTest(t, s, resetDay, "crucial")
@@ -160,8 +218,16 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 	if face := s.review(firstDay).Current; face == nil || face.DailyTarget != 1 || !face.Relearning {
 		t.Fatalf("the first actual review day needs one correct answer: %+v", face)
 	}
-	if result := nextVote(t, s, firstDay, false); result.DailyTarget != 1 || result.DayPassed {
-		t.Fatalf("a miss must still be retried with one correct answer: %+v", result)
+	if result := nextVote(t, s, firstDay, false); result.DailyTarget != 3 || result.DayPassed {
+		t.Fatalf("a first miss must use the configured retry target: %+v", result)
+	}
+	// Simulate a first miss saved by a release that used 1 as the retry target.
+	s.db.Words["crucial"].DailyTarget = 1
+	mustSave(t, s, "crucial")
+	when := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	legacyFile, err := s.transferBytes(when)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := s.io.Close(); err != nil {
 		t.Fatal(err)
@@ -171,37 +237,107 @@ func TestManualRelearnOneAnswerOnFirstReviewDay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.io.Close()
+	if face := reopened.review(firstDay).Current; face == nil || face.DailyTarget != 3 || !face.Relearning {
+		t.Fatalf("reopening should use the configured target for the unfinished day: %+v", face)
+	}
+	legacy, err := parseTransfer(legacyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, _ := newTestStore(t)
+	if err := copy.restore(legacy.Database); err != nil {
+		t.Fatal(err)
+	}
+	if got := nextVote(t, copy, firstDay, true); got.DayPassed || got.DailyCount != 1 || got.DailyTarget != 3 {
+		t.Fatalf("an unfinished retry from a legacy transfer should use the configured target: %+v", got)
+	}
 	options.DailyGoal = 4
 	if _, err := reopened.changeSettings(firstDay, options); err != nil {
 		t.Fatal(err)
 	}
-	file, err := reopened.transferBytes(time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC))
+	nextVote(t, reopened, firstDay, true)
+	reopened.db.Words["crucial"].Favorite = true
+	file, err := reopened.transferBytes(when)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var envelope transferEnvelope
-	if err := json.Unmarshal(file, &envelope); err != nil || envelope.Version != transferVersionWithChoices {
-		t.Fatalf("an active first-day rule needs the new transfer format: %d, %v", envelope.Version, err)
+	if err := json.Unmarshal(file, &envelope); err != nil || envelope.Version != transferVersionWithNewWordLimit {
+		t.Fatalf("a relearn retry target greater than one needs the new transfer version: %d, %v", envelope.Version, err)
 	}
 	snapshot, err := parseTransfer(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	copy, _ := newTestStore(t)
 	if err := copy.restore(snapshot.Database); err != nil {
 		t.Fatal(err)
 	}
-	got := nextVote(t, copy, firstDay, true)
-	if !got.DayPassed || !got.Credited || got.Graduated || got.DailyTarget != 1 || got.TaskDone != 1 {
-		t.Fatalf("the first day should finish without shortcut mastery: %+v", got)
+	for count := 2; count <= 4; count++ {
+		got := nextVote(t, copy, firstDay, true)
+		if got.DailyTarget != 4 || got.DailyCount != count || got.Graduated ||
+			got.DayPassed != (count == 4) || got.Credited != (count == 4) || got.TaskDone != count/4 {
+			t.Fatalf("retry after restoring: %+v", got)
+		}
 	}
-	if state, err := copy.undo(firstDay); err != nil || state.Current == nil || state.Current.DailyTarget != 1 ||
+	if state, err := copy.undo(firstDay); err != nil || state.Current == nil || state.Current.DailyTarget != 4 || state.Current.DailyCount != 3 ||
 		!state.Current.Relearning || state.TaskDone != 0 {
 		t.Fatalf("undo must restore the active first-day target: %+v, %v", state, err)
 	}
 	nextVote(t, copy, firstDay, true)
 	if got := nextVote(t, copy, secondDay, false); got.DailyTarget != 4 || got.DayPassed {
 		t.Fatalf("subsequent learning days must obey the regular goal after a miss: %+v", got)
+	}
+	file, err = copy.transferBytes(when.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(file, &envelope); err != nil || envelope.Version != transferVersionWithNewWordLimit {
+		t.Fatalf("an undo snapshot also needs the new transfer version: %d, %v", envelope.Version, err)
+	}
+}
+
+func TestRelearnOneDayMasteryRequiresFirstCorrectAnswer(t *testing.T) {
+	const day, nextDay, finalDay = "2026-12-09", "2026-12-10", "2026-12-11"
+	for _, originalDay := range []string{"2026-12-08", day} {
+		t.Run(originalDay, func(t *testing.T) {
+			s, _ := newTestStore(t)
+			options := s.db.Settings
+			options.Limit, options.Goal, options.DailyGoal = 200, 1, 3
+			if _, err := s.changeSettings(originalDay, options); err != nil {
+				t.Fatal(err)
+			}
+			importTest(t, s, originalDay, "apple")
+			if got := passWord(t, s, originalDay, 3); !got.Graduated {
+				t.Fatalf("expected apple to start out mastered: %+v", got)
+			}
+			if _, err := s.batch(day, selection{All: true}, "reset", relearnOneAnswer); err != nil {
+				t.Fatal(err)
+			}
+			if got := passWord(t, s, day, 1); !got.Graduated || !got.TaskCompleted || got.Credited != (originalDay != day) {
+				t.Fatalf("a first correct answer should master apple again: %+v", got)
+			}
+			if stats := s.stats(day); stats.Days[29].Passed != 1 || s.db.Words["apple"].Streak != 1 {
+				t.Fatal("the new cycle and today's statistics should each count one completed day")
+			}
+			if state, err := s.undo(day); err != nil || state.Current == nil || !state.Current.Relearning || state.Mastered != 0 {
+				t.Fatalf("undo should restore the first-answer choice: %+v, %v", state, err)
+			}
+			for i, missedDay := range []string{day, nextDay} {
+				if got := nextVote(t, s, missedDay, false); got.DayPassed || got.DailyCount != 0 || got.DailyTarget != 3 {
+					t.Fatalf("first miss on %s should require three consecutive answers: %+v", missedDay, got)
+				}
+				nextVote(t, s, missedDay, true)
+				if got := nextVote(t, s, missedDay, false); got.DayPassed || got.DailyCount != 0 {
+					t.Fatalf("a retry miss should clear consecutive answers: %+v", got)
+				}
+				if got := passWord(t, s, missedDay, 3); got.Graduated || !got.TaskCompleted || s.db.Words["apple"].Streak != i+1 {
+					t.Fatalf("three consecutive answers should finish only the day: %+v", got)
+				}
+			}
+			if got := passWord(t, s, finalDay, 1); !got.Graduated || !got.TaskCompleted || got.Due != 0 {
+				t.Fatalf("a correct first answer on a later study day should master apple: %+v", got)
+			}
+		})
 	}
 }
 

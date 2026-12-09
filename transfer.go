@@ -21,7 +21,8 @@ import (
 
 const (
 	transferFormat                  = "wordreview.learning-state"
-	transferVersion                 = transferVersionWithRelearnQueue
+	transferVersion                 = transferVersionWithNewWordLimit
+	transferVersionWithNewWordLimit = 12
 	transferVersionWithRelearnQueue = 11
 	transferVersionWithFavorites    = 10
 	transferVersionWithChoices      = 9
@@ -133,6 +134,19 @@ func (task transferTask) display() reviewDisplay {
 	return reviewDisplay{day: task.Day, ranks: ranks}
 }
 
+func relearnTransferVersion(p progress) int {
+	switch {
+	case p.RelearnDay != "" && p.RelearnDay == p.DailyDay && p.DailyTarget > 1:
+		return transferVersionWithNewWordLimit
+	case p.RelearnPending:
+		return transferVersionWithChoices
+	case p.RelearnDay != "":
+		return transferVersionWithRelearnDay
+	default:
+		return transferVersionWithoutFirstTry
+	}
+}
+
 // Caller holds the store lock while the live database is marshalled.
 func (s *store) transferBytes(now time.Time) ([]byte, error) {
 	_, offset := now.Zone()
@@ -149,12 +163,6 @@ func (s *store) transferBytes(now time.Time) ([]byte, error) {
 		slices.ContainsFunc(payload.Database.Events, func(item event) bool { return item.FirstTryMastered }) {
 		version = transferVersionWithFirstTry
 	}
-	for _, card := range payload.Database.Words {
-		if card.Construction != "" || card.MemoryTip != "" || card.RawEtymology != "" {
-			version = transferVersionWithAssociation
-			break
-		}
-	}
 	if payload.Database.Settings.RelearnOnce {
 		version = transferVersionWithRelearnDay
 	}
@@ -162,29 +170,24 @@ func (s *store) transferBytes(now time.Time) ([]byte, error) {
 		version = transferVersionWithChoices
 	}
 	for _, item := range payload.Database.Events {
-		if item.Before == nil {
-			continue
-		}
-		if item.Before.RelearnDay != "" {
-			version = max(version, transferVersionWithRelearnDay)
-		}
-		if item.Before.RelearnPending {
-			version = transferVersionWithChoices
+		if item.Before != nil {
+			version = max(version, relearnTransferVersion(*item.Before))
 		}
 	}
 	for _, card := range payload.Database.Words {
+		version = max(version, relearnTransferVersion(card.progress))
 		if card.Favorite {
-			version = transferVersionWithFavorites
-			break
+			version = max(version, transferVersionWithFavorites)
 		}
-		if card.RelearnDay != "" {
-			version = max(version, transferVersionWithRelearnDay)
-		}
-		if card.RelearnPending {
-			version = transferVersionWithChoices
+		if card.Construction != "" || card.MemoryTip != "" || card.RawEtymology != "" {
+			version = max(version, transferVersionWithAssociation)
 		}
 	}
-	if slices.ContainsFunc(s.db.Events, func(item event) bool { return item.Kind == "reset" && !item.Legacy }) &&
+	if version < transferVersionWithNewWordLimit && !payload.Task.matchesQueue(s.captureTaskRules(day, reviewRulesWithRelearnLimit)) {
+		version = transferVersionWithNewWordLimit
+	}
+	if version < transferVersionWithRelearnQueue &&
+		slices.ContainsFunc(s.db.Events, func(item event) bool { return item.Kind == "reset" && !item.Legacy }) &&
 		!payload.Task.matchesQueue(s.captureTaskRules(day, reviewRulesBeforeRelearnLimit)) {
 		version = transferVersionWithRelearnQueue
 	}
@@ -232,6 +235,8 @@ func parseTransfer(file []byte) (transferPayload, error) {
 		rules = reviewRulesLegacy
 	} else if envelope.Version < transferVersionWithRelearnQueue {
 		rules = reviewRulesBeforeRelearnLimit
+	} else if envelope.Version < transferVersionWithNewWordLimit {
+		rules = reviewRulesWithRelearnLimit
 	}
 	local := p.CreatedAt.In(time.FixedZone("", p.Offset))
 	day := p.Database.studyDay(local)
@@ -254,7 +259,7 @@ func parseTransfer(file []byte) (transferPayload, error) {
 	if !p.Task.matchesQueue(expected) || !validRanks(p.Task.Pending, p.Task.Ranked) {
 		return transferPayload{}, errors.New("文件中的复习队列与学习记录不一致。")
 	}
-	if rules == reviewRulesBeforeRelearnLimit {
+	if rules != reviewRulesCurrent && rules != reviewRulesLegacy {
 		check.display = p.Task.display()
 		p.Task = check.captureTask(day)
 	}

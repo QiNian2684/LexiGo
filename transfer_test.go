@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,48 @@ func TestTransferFilenameUsesLocalTimeToTheSecond(t *testing.T) {
 	local := time.Date(2026, time.November, 20, 9, 7, 3, 0, time.FixedZone("UTC+8", 8*60*60))
 	if name := transferFilename(local); name != "LexiGo-2026-11-20-09-07-03.lexi" {
 		t.Fatalf("unexpected learning data filename %q", name)
+	}
+}
+
+func TestTransferUpgradesCombinedDailyQuota(t *testing.T) {
+	s, _ := newTestStore(t)
+	when := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	const first, second = "2026-12-08", "2026-12-09"
+	setTestGoal(t, s, first, 6, 2)
+	importTest(t, s, "2026-12-07", "apple, banana, cherry, date")
+	nextVote(t, s, first, true)
+	oldTask := s.captureTaskRules(second, reviewRulesWithRelearnLimit)
+	newTask := s.captureTask(second)
+	if len(oldTask.Pending) != 2 || len(newTask.Pending) != 3 {
+		t.Fatalf("the new queue should include two new words and one review: %v, %v", oldTask.Pending, newTask.Pending)
+	}
+	file, err := s.transferBytes(when)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope transferEnvelope
+	if err := json.Unmarshal(file, &envelope); err != nil || envelope.Version != transferVersionWithNewWordLimit {
+		t.Fatalf("the separate review quota needs the new transfer version: %d, %v", envelope.Version, err)
+	}
+	payload, err := parseTransfer(file)
+	if err != nil || !payload.Task.matchesQueue(newTask) {
+		t.Fatalf("the new transfer should keep the separate quotas: %+v, %v", payload.Task, err)
+	}
+	payload.Task = oldTask
+	envelope.Payload, err = json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope.Version = transferVersionWithRelearnQueue
+	digest := sha256.Sum256(envelope.Payload)
+	envelope.SHA256 = hex.EncodeToString(digest[:])
+	oldFile, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded, err := parseTransfer(oldFile)
+	if err != nil || !upgraded.Task.matchesQueue(newTask) || !reflect.DeepEqual(upgraded.Database, s.db) {
+		t.Fatalf("an old transfer should acquire the new queue and keep its records: %+v, %v", upgraded.Task, err)
 	}
 }
 

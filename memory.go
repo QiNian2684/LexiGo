@@ -17,12 +17,16 @@ type ordinaryDayRule struct {
 }
 
 func (p progress) ordinaryDayRule(day string, normal int) ordinaryDayRule {
-	relearning := p.RelearnPending || (p.RelearnDay != "" && p.RelearnDay == day)
-	if relearning {
-		normal = 1
+	relearnDay := p.RelearnDay != "" && p.RelearnDay == day
+	daily := p.dailyState(day, normal)
+	if p.RelearnPending {
+		daily.target = 1
+	} else if relearnDay && daily.target == 1 && !p.passedOn(day) {
+		// Earlier releases could save an unfinished relearn retry with target 1.
+		daily.target = normal
 	}
 	return ordinaryDayRule{
-		dailyReview: p.dailyState(day, normal), retryTarget: normal, relearning: relearning,
+		dailyReview: daily, retryTarget: normal, relearning: p.RelearnPending || relearnDay,
 	}
 }
 
@@ -58,6 +62,8 @@ func (p *progress) answer(day string, correct bool, purpose answerPurpose, rule 
 			target = 1
 		}
 		p.DailyDay, p.DailyCount, p.DailyTarget = day, 0, target
+	} else {
+		p.DailyTarget = rule.target
 	}
 	if rule.relearning {
 		p.RelearnDay, p.RelearnPending = day, false
@@ -101,9 +107,11 @@ func (p *progress) passDaily(day string, dayAlreadyCredited bool, entry *event) 
 	p.LastPass = day
 	p.RepeatAt, p.RetryGap = 0, 0
 	entry.DayPassed = true
-	if !dayAlreadyCredited {
+	entry.Credit = !dayAlreadyCredited
+	// A first-day relearn pass counts in the new cycle even if a previous
+	// cycle already received the history credit for this word today.
+	if entry.Credit || (p.RelearnDay == day && p.Streak == 0) {
 		p.Streak++
-		entry.Credit = true
 	}
 }
 
@@ -148,8 +156,7 @@ func (p progress) validDailyState() bool {
 		return false
 	}
 	if p.RelearnDay != "" {
-		if _, err := time.Parse(time.DateOnly, p.RelearnDay); err != nil || p.RelearnDay > p.DailyDay ||
-			(p.RelearnDay == p.DailyDay && p.DailyTarget != 1) {
+		if _, err := time.Parse(time.DateOnly, p.RelearnDay); err != nil || p.RelearnDay > p.DailyDay {
 			return false
 		}
 	}

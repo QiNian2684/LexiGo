@@ -55,6 +55,7 @@ type attendance struct {
 	recalled       map[uint64]bool
 	recallProgress map[uint64]recallProgress
 	regular        map[uint64]bool
+	firstStudy     map[uint64]bool
 	credited       map[uint64]bool
 	imports        map[uint64]bool
 	manualReset    map[uint64]string
@@ -63,16 +64,19 @@ type attendance struct {
 }
 
 func (s *store) attendance(day string) attendance {
-	return s.attendanceSince(day, "", nil, true)
+	return s.attendanceSince(day, "", nil, reviewRulesCurrent)
 }
 
-func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch, useResetQueue bool) attendance {
+func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch, rules reviewRules) attendance {
 	result := attendance{
 		lastShown: make(map[uint64]int), reviewed: make(map[uint64]bool),
 		regular: make(map[uint64]bool), credited: make(map[uint64]bool), imports: make(map[uint64]bool),
 	}
-	if useResetQueue {
+	if rules >= reviewRulesWithRelearnLimit {
 		result.manualReset = make(map[uint64]string)
+	}
+	if rules == reviewRulesCurrent {
+		result.firstStudy = make(map[uint64]bool)
 	}
 	if batch != nil {
 		result.recallProgress = make(map[uint64]recallProgress, len(batch.Cards))
@@ -87,7 +91,7 @@ func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch, useR
 		if item.Legacy || item.Undone || item.Practice {
 			continue
 		}
-		if useResetQueue && item.Day <= day {
+		if result.manualReset != nil && item.Day <= day {
 			switch item.Kind {
 			case "reset":
 				result.manualReset[item.Card] = item.Day
@@ -96,6 +100,7 @@ func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch, useR
 					// answers still count in the day's history and credit.
 					delete(result.lastShown, item.Card)
 					delete(result.regular, item.Card)
+					delete(result.firstStudy, item.Card)
 					delete(result.imports, item.Card)
 					delete(result.recallProgress, item.Card)
 				}
@@ -131,6 +136,9 @@ func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch, useR
 		}
 		if item.Credit {
 			result.credited[item.Card] = true
+		}
+		if result.firstStudy != nil && item.Before != nil && item.Before.DailyDay == "" {
+			result.firstStudy[item.Card] = true
 		}
 		if result.lastShown[item.Card] == 0 && (!item.Extra || result.manualReset[item.Card] == day) {
 			result.regular[item.Card] = true
@@ -187,6 +195,7 @@ type reviewRules uint8
 const (
 	reviewRulesLegacy reviewRules = iota
 	reviewRulesBeforeRelearnLimit
+	reviewRulesWithRelearnLimit
 	reviewRulesCurrent
 )
 
@@ -204,13 +213,14 @@ func (s *store) planReviewRules(day string, rules reviewRules) reviewPlan {
 			batch = s.db.RecallBatch
 		}
 	}
-	session := s.attendanceSince(day, recallFrom, batch, rules == reviewRulesCurrent)
+	session := s.attendanceSince(day, recallFrom, batch, rules)
 	plan := reviewPlan{
 		state:   reviewState{Date: day, Exam: countdown(day, s.db.Settings.ExamDate), Settings: s.db.Settings, Reviewed: len(session.reviewed)},
 		session: session,
 	}
 	usedNew := 0
 	usedOld := 0
+	startedToday := 0
 	freshCount := 0
 	hasQueuedRelearn := false
 	yesterday := priorStudyDay(day)
@@ -223,6 +233,10 @@ func (s *store) planReviewRules(day string, rules reviewRules) reviewPlan {
 		fresh := !resetToday && (card.AddedDay == day || session.imports[card.ID])
 		if card.AddedDay == day && session.regular[card.ID] {
 			usedNew++
+		}
+		// Today's imports reserve their slots below, including before any answer.
+		if session.firstStudy[card.ID] && (!fresh || card.Deleted) {
+			startedToday++
 		}
 		if card.Deleted {
 			if session.regular[card.ID] && !fresh {
@@ -265,6 +279,9 @@ func (s *store) planReviewRules(day string, rules reviewRules) reviewPlan {
 			if a == pinned || b == pinned {
 				return a == pinned && b != pinned
 			}
+			if rules == reviewRulesCurrent && (a.DailyDay == "") != (b.DailyDay == "") {
+				return a.DailyDay != ""
+			}
 			if hasQueuedRelearn {
 				aCarry := a.DailyDay == yesterday && !a.passedOn(yesterday)
 				bCarry := b.DailyDay == yesterday && !b.passedOn(yesterday)
@@ -298,13 +315,26 @@ func (s *store) planReviewRules(day string, rules reviewRules) reviewPlan {
 		return session.lastShown[plan.repeats[i].ID] < session.lastShown[plan.repeats[j].ID]
 	})
 	if limit := s.db.Settings.Limit; limit != 0 {
-		if !legacy {
+		switch rules {
+		case reviewRulesCurrent:
+			remaining := max(0, limit-startedToday-freshCount)
+			plan.old = slices.DeleteFunc(plan.old, func(card *wordCard) bool {
+				if card.DailyDay != "" {
+					return false
+				}
+				if remaining == 0 {
+					return card != pinned
+				}
+				remaining--
+				return false
+			})
+		case reviewRulesWithRelearnLimit, reviewRulesBeforeRelearnLimit:
 			remaining := max(0, limit-usedOld-freshCount)
 			if len(plan.old) > 0 && plan.old[0] == pinned {
 				remaining = max(1, remaining)
 			}
 			plan.old = plan.old[:min(len(plan.old), remaining)]
-		} else {
+		case reviewRulesLegacy:
 			remaining := max(0, limit-len(session.regular))
 			// One third, rounded up, goes to today's imports while older words wait.
 			// Unused places on either side go to the other side.
@@ -502,7 +532,7 @@ func (s *store) reviewState(plan reviewPlan) reviewState {
 		if len(plan.carry) > 0 {
 			yesterday := priorStudyDay(state.Date)
 			old = slices.DeleteFunc(slices.Clone(old), func(card *wordCard) bool {
-				return card.DailyDay == yesterday
+				return card.DailyDay == yesterday && !card.passedOn(yesterday)
 			})
 		}
 		switch {
