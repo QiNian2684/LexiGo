@@ -43,10 +43,10 @@ type cardFace struct {
 }
 
 const (
-	minTargetGap      = 13
-	maxTargetGap      = 17
-	repeatGapDeadline = 18
-	distinctGapGoal   = 12
+	minTargetGap      = 10
+	maxTargetGap      = 13
+	repeatGapDeadline = 15
+	distinctGapGoal   = 8
 )
 
 type attendance struct {
@@ -60,7 +60,7 @@ type attendance struct {
 	imports        map[uint64]bool
 	manualReset    map[uint64]string
 	votes          int
-	recent         [repeatGapDeadline]uint64
+	recent         [3*repeatGapDeadline + 1]uint64
 }
 
 func (s *store) attendance(day string) attendance {
@@ -148,7 +148,7 @@ func (s *store) attendanceSince(day, recallFrom string, batch *recallBatch, rule
 	return result
 }
 
-func (a attendance) hasVarietySince(last, wanted int) bool {
+func (a *attendance) hasVarietySince(last, wanted int) bool {
 	if wanted <= 0 {
 		return true
 	}
@@ -167,6 +167,22 @@ func (a attendance) hasVarietySince(last, wanted int) bool {
 		}
 	}
 	return false
+}
+
+func (a *attendance) recentNeighborCount(id uint64) int {
+	last := a.votes - 1
+	if last < 1 {
+		return 0
+	}
+	previous := a.recent[last%len(a.recent)]
+	count := 0
+	for i := max(0, a.votes-len(a.recent)); i < last; i++ {
+		before, after := a.recent[i%len(a.recent)], a.recent[(i+1)%len(a.recent)]
+		if (before == previous && after == id) || (before == id && after == previous) {
+			count++
+		}
+	}
+	return count
 }
 
 type reviewPlan struct {
@@ -461,8 +477,10 @@ func preferred(ranks map[uint64]int, groups ...[]*wordCard) *wordCard {
 }
 
 func targetRepeatGap(card *wordCard, last int) int {
-	width := uint64(maxTargetGap - minTargetGap + 1)
-	return minTargetGap + int((3*(card.ID%width)+uint64(last)+uint64(card.RetryGap))%width)
+	// A saved answer produces the same target after a restart or data transfer.
+	seed := uint64(last) + (uint64(card.RetryGap) << 32)
+	rank := rand.NewPCG(card.ID, seed).Uint64()
+	return minTargetGap + int(rank%(maxTargetGap-minTargetGap+1))
 }
 
 func (p reviewPlan) lastRetest(card *wordCard) int {
@@ -482,24 +500,48 @@ func (p reviewPlan) freshRecall() []*wordCard {
 	return fresh
 }
 
-func (p reviewPlan) readyRepeat() *wordCard {
+func (p reviewPlan) pickRepeat(shortQueue bool) *wordCard {
+	if len(p.retests) == 0 {
+		return nil
+	}
+	oldest := p.retests[0]
+	oldestGap := p.session.votes - p.lastRetest(oldest)
+	if oldestGap >= repeatGapDeadline {
+		return oldest
+	}
+	minimum := minTargetGap
+	if shortQueue {
+		// When no new card can fill the gap, let cards near the front trade
+		// places. Leave room for other words before showing the last one again.
+		minimum = max(1, oldestGap-2)
+		if len(p.retests) > 3 {
+			minimum = max(2, minimum)
+		}
+	}
 	wanted := min(distinctGapGoal, p.state.Due-1)
+	var chosen *wordCard
+	var bestNeighbors int
+	var bestRank uint64
 	for _, card := range p.retests {
 		last := p.lastRetest(card)
 		gap := p.session.votes - last
-		// At most one card can have a given last position. Serving the oldest
-		// eligible card and capping the variety preference prevents starvation.
-		if gap >= repeatGapDeadline {
-			return card
+		if gap < minimum {
+			break
 		}
-		// Reuse the persisted 1.2 jitter value as a salt. The card's stable ID
-		// and last answered position keep the new target stable after a reopen.
-		target := targetRepeatGap(card, last)
-		if gap >= target && p.session.hasVarietySince(last, wanted) {
-			return card
+		if !shortQueue && (gap < targetRepeatGap(card, last) || !p.session.hasVarietySince(last, wanted)) {
+			continue
+		}
+		neighbors := p.session.recentNeighborCount(card.ID)
+		rank := rand.NewPCG(card.ID, uint64(p.session.votes)).Uint64()
+		if chosen == nil || neighbors < bestNeighbors || (neighbors == bestNeighbors && rank < bestRank) {
+			chosen, bestNeighbors, bestRank = card, neighbors, rank
 		}
 	}
-	return nil
+	if chosen == nil && shortQueue {
+		// The only remaining card may need to appear again immediately.
+		return oldest
+	}
+	return chosen
 }
 
 func (p reviewPlan) readyCarry() *wordCard {
@@ -523,7 +565,7 @@ func (s *store) reviewState(plan reviewPlan) reviewState {
 	if s.display.day == state.Date {
 		ranks = s.display.ranks
 	}
-	next := plan.readyRepeat()
+	next := plan.pickRepeat(false)
 	if next == nil {
 		next = plan.readyCarry()
 	}
@@ -548,15 +590,14 @@ func (s *store) reviewState(plan reviewPlan) reviewState {
 		// Shuffle the extra checks into the queue without displacing ready
 		// repeats or changing the order of the normal groups.
 		if next == nil && plan.session.recallProgress == nil && len(plan.retests) > 0 {
-			next = plan.retests[0]
+			next = plan.pickRepeat(true)
 		}
 		if recall := preferred(ranks, plan.freshRecall()); recall != nil &&
 			(next == nil || (ranks[recall.ID] > 0 && (ranks[next.ID] == 0 || ranks[recall.ID] < ranks[next.ID]))) {
 			next = recall
 		}
 		if next == nil && len(plan.retests) > 0 {
-			// With too few different cards, use the longest-waiting one.
-			next = plan.retests[0]
+			next = plan.pickRepeat(true)
 		}
 	}
 	if s.display.day == state.Date && s.display.undoCard != 0 {

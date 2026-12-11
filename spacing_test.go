@@ -35,14 +35,14 @@ func (g *gapStats) record(gap, distinct int) {
 	g.maximum = max(g.maximum, gap)
 	g.sum += gap
 	g.distinctSum += distinct
-	if gap >= 12 && gap <= 18 {
+	if gap >= minTargetGap && gap <= repeatGapDeadline {
 		g.inRange++
 	}
 }
 
 func (g gapStats) String() string {
-	return fmt.Sprintf("%d gaps, %d within 12–18 (%.1f%%), mean %.2f, min %d, max %d, mean distinct %.2f",
-		g.count, g.inRange, float64(g.inRange)*100/float64(g.count), float64(g.sum)/float64(g.count),
+	return fmt.Sprintf("%d gaps, %d within %d–%d (%.1f%%), mean %.2f, min %d, max %d, mean distinct %.2f",
+		g.count, g.inRange, minTargetGap, repeatGapDeadline, float64(g.inRange)*100/float64(g.count), float64(g.sum)/float64(g.count),
 		g.minimum, g.maximum, float64(g.distinctSum)/float64(g.count))
 }
 
@@ -86,9 +86,9 @@ func TestActualSpacingAcrossFortyWordSessions(t *testing.T) {
 				} else {
 					third.record(gap, len(intervening))
 				}
-				if state.Due >= 16 {
+				if state.Due > repeatGapDeadline {
 					normal.record(gap, len(intervening))
-					if gap < 12 || gap > 18 {
+					if gap < minTargetGap || gap > repeatGapDeadline {
 						t.Fatalf("repeat gap %d with %d words remaining at %d: %v", gap, state.Due, position, sequence)
 					}
 				}
@@ -114,9 +114,57 @@ func TestActualSpacingAcrossFortyWordSessions(t *testing.T) {
 		t.Fatalf("repeat count or randomized first order: all=%v normal=%v orders=%d", all, normal, len(firstSequences))
 	}
 	t.Logf("all %d sessions: %s", runs, all)
-	t.Logf("16 or more words remaining: %s", normal)
+	t.Logf("more than %d words remaining: %s", repeatGapDeadline, normal)
 	t.Logf("first-to-second: %s", second)
 	t.Logf("second-to-third: %s", third)
+}
+
+func TestTenWordRetestsChangeNeighborsAfterReopen(t *testing.T) {
+	const words = 10
+	s, path := newTestStore(t)
+	spacingWords(t, s, words)
+	s.shuffleReview(spacingTestDay)
+	seen := make(map[string]int)
+	pairs := make(map[[2]string]bool)
+	last := ""
+	for i := range words * 3 {
+		state := s.review(spacingTestDay)
+		if i == words {
+			if err := s.io.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := openStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.io.Close()
+			s = reopened
+			if next := s.review(spacingTestDay).Current; next == nil || state.Current == nil || *next != *state.Current {
+				t.Fatalf("reopening changed the next retest: before %v, after %v", state.Current, next)
+			}
+			nextVote(t, s, spacingTestDay, true)
+			undo, err := s.undo(spacingTestDay)
+			if err != nil || undo.Current == nil || *undo.Current != *state.Current {
+				t.Fatalf("undo should restore the same retest: %+v, %v", undo, err)
+			}
+		}
+		if state.Current == nil || state.Current.DailyCount != seen[state.Current.Key] || (state.Due > 1 && state.Current.Key == last) {
+			t.Fatalf("unexpected card at %d: %+v", i, state)
+		}
+		word := state.Current.Key
+		if last != "" {
+			pairs[[2]string{min(last, word), max(last, word)}] = true
+		}
+		seen[word]++
+		last = word
+		nextVote(t, s, spacingTestDay, true)
+	}
+	if end := s.review(spacingTestDay); end.Due != 0 || end.TaskDone != words || len(seen) != words {
+		t.Fatalf("the shuffled retests must complete all ten words: %+v", end)
+	}
+	if len(pairs) < 18 {
+		t.Fatalf("too many familiar neighbors: only %d different pairs in 29 transitions", len(pairs))
+	}
 }
 
 func TestWrongAnswerWaitsAgain(t *testing.T) {
@@ -143,7 +191,7 @@ func TestWrongAnswerWaitsAgain(t *testing.T) {
 			continue
 		}
 		if appearances == 4 {
-			if state.Current.DailyCount != 0 || i-lastWrong-1 < 12 || i-lastWrong-1 > 18 {
+			if state.Current.DailyCount != 0 || i-lastWrong-1 < minTargetGap || i-lastWrong-1 > repeatGapDeadline {
 				t.Fatalf("wrong-answer gap=%d, state=%+v", i-lastWrong-1, state)
 			}
 		}
@@ -188,10 +236,15 @@ func TestReopenAndShuffleKeepRecordedSpacing(t *testing.T) {
 	mustSave(t, s, first)
 	nextVote(t, s, spacingTestDay, true)
 	origin := *s.db.Words[first]
+	var interval []string
+	unique := map[string]bool{}
 	for i := 0; i < 3; i++ {
-		if s.review(spacingTestDay).Current.Key == first {
+		key := s.review(spacingTestDay).Current.Key
+		if key == first {
 			t.Fatal("the word returned before closing")
 		}
+		interval = append(interval, key)
+		unique[key] = true
 		nextVote(t, s, spacingTestDay, true)
 	}
 	if err := s.io.Close(); err != nil {
@@ -207,12 +260,10 @@ func TestReopenAndShuffleKeepRecordedSpacing(t *testing.T) {
 	if preserved.progress != origin.progress || preserved.PersonalNote != origin.PersonalNote {
 		t.Fatalf("reopening changed the existing progress: %+v, before=%+v", preserved, origin)
 	}
-	var interval []string
-	unique := map[string]bool{}
-	for i := 3; i <= 18; i++ {
+	for i := 3; i <= repeatGapDeadline; i++ {
 		state := s.shuffleReview(spacingTestDay)
 		if state.Current.Key == first {
-			if i < 12 || state.Current.DailyCount != 1 || len(unique) < 9 {
+			if i < minTargetGap || state.Current.DailyCount != 1 || len(unique) < 9 {
 				t.Fatalf("reopened session repeated too early or lost progress: gap=%d, state=%+v", i, state)
 			}
 			return
